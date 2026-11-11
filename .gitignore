@@ -1,0 +1,12 @@
+/build*/
+/cmake-build-*/
+/out/
+/.vs/
+/CMakeUserPresets.json
+*.user
+*.user.*
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+.env
