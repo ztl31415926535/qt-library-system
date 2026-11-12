@@ -22,7 +22,7 @@ int main(int argc, char *argv[])
 
     QWidget window;
     window.setWindowTitle(QStringLiteral("图书管理系统"));
-    window.resize(850, 520);
+    window.resize(1100, 760);
 
     auto *layout = new QVBoxLayout(&window);
     layout->addWidget(new QLabel(QStringLiteral("开发预览，可直接打开两端页面。正式入口由登录模块接入。")));

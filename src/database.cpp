@@ -15,17 +15,19 @@ QString initializeDatabase()
         return QStringLiteral("无法创建数据库目录：%1").arg(directory);
     }
 
-    QFile schema(QStringLiteral(":/database/schema.sql"));
-    if (!schema.open(QIODevice::ReadOnly)) {
-        return schema.errorString();
-    }
-    const QStringList statements = QString::fromUtf8(schema.readAll()).split(QLatin1Char(';'));
-
     QSqlDatabase database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"));
     database.setDatabaseName(QDir(directory).filePath(QStringLiteral("library.db")));
     if (!database.open()) {
         return database.lastError().text();
     }
+    return initializeDatabaseSchema(database);
+}
+
+QString initializeDatabaseSchema(QSqlDatabase database)
+{
+    QFile schema(QStringLiteral(":/database/schema.sql"));
+    if (!schema.open(QIODevice::ReadOnly)) return schema.errorString();
+    const QStringList statements = QString::fromUtf8(schema.readAll()).split(QLatin1Char(';'));
 
     QSqlQuery query(database);
     if (!query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))) {
