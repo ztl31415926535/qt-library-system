@@ -12,6 +12,10 @@ add_executable(qt-library-system
     src/accounts/authentication.h
     src/accounts/login_page.cpp
     src/accounts/login_page.h
+    src/accounts/readers.cpp
+    src/accounts/readers.h
+    src/accounts/reader_pages.cpp
+    src/accounts/reader_pages.h
     src/accounts/page.cpp
     src/catalog/page.cpp
     src/loans/page.cpp

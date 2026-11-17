@@ -1,5 +1,6 @@
 #include "accounts/authentication.h"
 #include "accounts/login_page.h"
+#include "accounts/reader_pages.h"
 #include "database.h"
 #include "pages.h"
 
@@ -123,7 +124,8 @@ private:
         };
         if (session.role == Role::Admin)
         {
-            addPage(QStringLiteral("读者管理"), createAccountsPage());
+            addPage(QStringLiteral("读者管理"), Accounts::createReaderManagementPage(
+                QSqlDatabase::database(), session, {}));
             addPage(QStringLiteral("图书管理"), createCatalogPage(true));
             addPage(QStringLiteral("借阅记录"), createLoansPage(true));
             addPage(QStringLiteral("逾期查询"), createServicesPage(true));
@@ -133,6 +135,7 @@ private:
             addPage(QStringLiteral("图书查询"), createCatalogPage(false));
             addPage(QStringLiteral("我的借阅"), createLoansPage(false));
             addPage(QStringLiteral("我的预约"), createServicesPage(false));
+            addPage(QStringLiteral("个人资料"), Accounts::createReaderProfilePage(QSqlDatabase::database(), session));
         }
 
         connect(logout, &QPushButton::clicked, this, [this]
