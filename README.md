@@ -38,11 +38,11 @@ Windows 联调使用 Qt 6.9.3 MinGW 64-bit、MinGW-w64 GCC 13.1.0、CMake 3.30.5
 3. 把环境变量 `QT_LIBRARY_CONFIG` 设置为本机配置的完整路径。在 Qt Creator 的 **运行环境** 添加该变量，或在启动程序的终端中设置。程序使用同一 QODBC 连接供原有页面查询，连接成功后统一为 UTC 会话和 READ COMMITTED，并核查基础表。配置、驱动、连接或表权限出错时，启动会给出对应提示。
 4. 若需合成账号及图书，从空的演示库开始，用 MySQL 客户端批量导入 `database/mysql/demo.sql`，沿用上一节的命令格式并把数据库名改为演示库。批量导入使用客户端默认的遇错停止模式。三位合成账号为 `demo_admin`、`demo_reader_a`、`demo_reader_b`，演示口令为 `QtLibraryDemo!2026`。口令存储格式使用 PBKDF2-HMAC-SHA256，600000 次迭代，字段按 `pbkdf2-sha256$迭代次数$Base64盐$Base64摘要` 编码。
 
-此阶段仍通过预览页打开两端，可用读者查书页的「刷新图书列表」验证中文数据。`books.available_copies` 供现有查书预览读取，借还和预约联调时按共享业务规则计算可借数。正式登录、权限和其他业务由后续阶段接入。
+正常启动进入登录页。成功登录时，按账号角色打开各自的功能导航。退出登录后回到登录页。演示读者可进入图书查询验证中文数据。`books.available_copies` 供现有查书页读取，借还和预约联调时按共享业务规则计算可借数。
 
 ### SQLite 预览
 
-清除运行环境中的 `QT_LIBRARY_CONFIG` 后，旧预览继续使用应用数据目录里的 `library.db`，按原 `database/schema.sql` 初始化。MySQL 账号或库配置错误时需修正 MySQL 设置再启动。
+清除运行环境中的 `QT_LIBRARY_CONFIG` 并传入 `--preview`，可打开本地 SQLite 双端开发预览。预览使用应用数据目录里的 `library.db`，按原 `database/schema.sql` 初始化。正常登录仍使用上面的 MySQL 配置。
 
 ## Git 协作
 

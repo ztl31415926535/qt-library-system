@@ -1,0 +1,101 @@
+QMainWindow, QWidget[canvas="true"] {
+    background: #F4F6F8;
+    color: #1F2937;
+}
+
+QWidget#loginForm, QWidget#workspaceContent, QWidget#workspaceHeader {
+    background: #FFFFFF;
+}
+
+QWidget#loginForm {
+    border: 1px solid #D8E0E6;
+    border-radius: 10px;
+}
+
+QWidget#workspaceNavigation {
+    background: #24354D;
+}
+
+QLabel {
+    color: #1F2937;
+}
+
+QLabel#navigationTitle {
+    color: #FFFFFF;
+    font-size: 18px;
+    font-weight: 600;
+}
+
+QLabel#pageTitle {
+    color: #1F2937;
+    font-size: 22px;
+    font-weight: 600;
+}
+
+QLabel#formError {
+    color: #9F2632;
+}
+
+QListWidget#roleNavigation {
+    background: #24354D;
+    color: #FFFFFF;
+    border: none;
+    outline: none;
+}
+
+QListWidget#roleNavigation::item {
+    padding: 10px 12px;
+    margin: 2px 0;
+    border-radius: 5px;
+}
+
+QListWidget#roleNavigation::item:selected {
+    background: #3D566E;
+    color: #FFFFFF;
+}
+
+QListWidget#roleNavigation::item:focus {
+    border: 1px solid #B5D4E4;
+}
+
+QLineEdit, QComboBox {
+    background: #FFFFFF;
+    color: #1F2937;
+    min-height: 26px;
+    padding: 3px 8px;
+    border: 1px solid #A8B5C2;
+    border-radius: 4px;
+}
+
+QLineEdit:focus, QComboBox:focus {
+    border: 1px solid #236A60;
+}
+
+QPushButton {
+    min-height: 28px;
+    padding: 3px 12px;
+    color: #24354D;
+    background: #FFFFFF;
+    border: 1px solid #A8B5C2;
+    border-radius: 4px;
+}
+
+QPushButton[primary="true"] {
+    background: #236A60;
+    color: #FFFFFF;
+    border-color: #236A60;
+}
+
+QPushButton:hover {
+    border-color: #236A60;
+}
+
+QPushButton:focus {
+    border: 2px solid #347D9A;
+}
+
+QPushButton:disabled {
+    color: #687787;
+    background: #E9EEF2;
+    border-color: #D8E0E6;
+}
