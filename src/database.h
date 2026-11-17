@@ -2,5 +2,7 @@
 
 #include <QString>
 
-// Returns an empty string on success or a diagnostic on failure.
+class QSqlDatabase;
+
 QString initializeDatabase();
+QString initializeDatabaseSchema(QSqlDatabase database);

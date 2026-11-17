@@ -1,0 +1,41 @@
+CREATE TABLE IF NOT EXISTS users (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    username VARCHAR(64) NOT NULL UNIQUE,
+    display_name VARCHAR(120) NOT NULL,
+    password_hash VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    role ENUM('reader', 'admin') NOT NULL,
+    is_active TINYINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS readers (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL UNIQUE,
+    card_no VARCHAR(40) NOT NULL UNIQUE,
+    full_name VARCHAR(120) NOT NULL,
+    contact VARCHAR(120) NOT NULL DEFAULT '',
+    FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS books (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    title VARCHAR(255) NOT NULL,
+    author VARCHAR(160) NOT NULL,
+    category VARCHAR(80) NOT NULL DEFAULT '',
+    total_copies INT NOT NULL CHECK (total_copies >= 0),
+    available_copies INT NOT NULL,
+    is_active TINYINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    CHECK (available_copies BETWEEN 0 AND total_copies)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS loans (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    reader_id BIGINT NOT NULL,
+    book_id BIGINT NOT NULL,
+    borrowed_at DATETIME(3) NOT NULL,
+    due_at DATE NOT NULL,
+    returned_at DATETIME(3),
+    FOREIGN KEY (reader_id) REFERENCES readers(id),
+    FOREIGN KEY (book_id) REFERENCES books(id),
+    INDEX idx_loans_reader_returned (reader_id, returned_at),
+    INDEX idx_loans_book_returned (book_id, returned_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

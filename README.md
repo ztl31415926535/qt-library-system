@@ -1,6 +1,6 @@
 # 基于 Qt 的图书管理系统
 
-软件工程初级实训项目。读者可以查书、借书、还书和查看个人记录，管理员可以维护图书和读者信息并查询借阅记录。项目底板暂用 C++17、Qt 6 Widgets、CMake 和 SQLite。
+软件工程初级实训项目。读者可以查书、借书、还书和查看个人记录，管理员可以维护图书和读者信息并查询借阅记录。项目采用 C++17、Qt Widgets、Qt SQL 和 CMake。团队联调使用 MySQL 8.4.13 与 QODBC，已有 SQLite 数据用于开发预览。
 
 ## 基础版验收目标
 
@@ -21,18 +21,33 @@
 | 3 号 | 借书、还书、借阅上限和库存检查。读者查个人借阅记录，管理员查全部记录。 | `src/loans/` |
 | 4 号 | 基础版负责串联两端的验收测试和问题记录，并与 3 号约定到期时间字段。基础版联通后负责续借、预约和逾期查询。 | `src/services/` |
 
-## 启动工程
+## 构建与启动
 
-1. 在 Qt Creator 打开根目录的 `CMakeLists.txt`，选择已配置的 Qt 6 桌面 Kit，然后构建并运行。
-2. 程序启动时会在当前用户的应用数据目录创建 `library.db`，按 `database/schema.sql` 初始化 `users`、`books` 和 `loans` 三张表。首次启动图书列表为空。
-3. 开发预览可以直接打开读者端和管理员后台。读者查书页里的「刷新图书列表」演示了按钮事件如何读取 SQLite。正式登录、权限和其他业务由各模块接入。
+Windows 联调使用 Qt 6.9.3 MinGW 64-bit、MinGW-w64 GCC 13.1.0、CMake 3.30.5 和 Ninja 1.12.1。在 Qt Creator 打开根目录的 `CMakeLists.txt`，选用对应的桌面套件。已配置 Qt 和编译器的终端也可运行 `cmake -S . -B build -G Ninja`、`cmake --build build`。
 
-也可以在已配置 Qt 和编译器的终端运行 `cmake -S . -B build` 和 `cmake --build build`。
+### MySQL 联调
+
+1. 安装并启动 MySQL 8.4.13，安装 x64 MySQL Connector/ODBC 26.10.0 Unicode 驱动和 Microsoft Visual C++ x64 运行库。在 MySQL 中建独立开发库并导入 `database/mysql/schema.sql`。以下命令在 Windows 的 CMD 中执行，由本机 MySQL 管理员输入其口令。
+
+   ```bat
+   mysql --default-character-set=utf8mb4 -u root -p -e "CREATE DATABASE IF NOT EXISTS qt_library CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
+   mysql --default-character-set=utf8mb4 -u root -p qt_library < database\mysql\schema.sql
+   ```
+
+2. 为该库创建本机专用应用账号，按需授予 SELECT、INSERT、UPDATE、DELETE 权限。复制 `database/mysql/connection.example.ini` 为本机的 `library.local.ini`，填写专用账号和口令。驱动名填写 64 位 ODBC 数据源管理器列出的 Unicode 驱动名。口令包含 INI 特殊字符时可在本机运行环境中设置 `QT_LIBRARY_DB_PASSWORD`，它优先于配置文件。
+3. 把环境变量 `QT_LIBRARY_CONFIG` 设置为本机配置的完整路径。在 Qt Creator 的 **运行环境** 添加该变量，或在启动程序的终端中设置。程序使用同一 QODBC 连接供原有页面查询，连接成功后统一为 UTC 会话和 READ COMMITTED，并核查基础表。配置、驱动、连接或表权限出错时，启动会给出对应提示。
+4. 若需合成账号及图书，从空的演示库开始，用 MySQL 客户端批量导入 `database/mysql/demo.sql`，沿用上一节的命令格式并把数据库名改为演示库。批量导入使用客户端默认的遇错停止模式。三位合成账号为 `demo_admin`、`demo_reader_a`、`demo_reader_b`，演示口令为 `QtLibraryDemo!2026`。口令存储格式使用 PBKDF2-HMAC-SHA256，600000 次迭代，字段按 `pbkdf2-sha256$迭代次数$Base64盐$Base64摘要` 编码。
+
+此阶段仍通过预览页打开两端，可用读者查书页的「刷新图书列表」验证中文数据。`books.available_copies` 供现有查书预览读取，借还和预约联调时按共享业务规则计算可借数。正式登录、权限和其他业务由后续阶段接入。
+
+### SQLite 预览
+
+清除运行环境中的 `QT_LIBRARY_CONFIG` 后，旧预览继续使用应用数据目录里的 `library.db`，按原 `database/schema.sql` 初始化。MySQL 账号或库配置错误时需修正 MySQL 设置再启动。
 
 ## Git 协作
 
 1. 从 `main` 拉取最新代码，再创建自己的功能分支，例如 `feat/accounts`、`feat/catalog`、`feat/loans` 或 `feat/services`。
-2. 本地编译、测试后推送分支，开 Pull Request，请一名组员查看再合入 `main`。启动文件和表结构有变动时，在 PR 里写清需要其他模块一起改的地方。
+2. 按阶段保留本地提交并进行组内复核。四个模块本地集成与验收通过后，统一推送集成分支并开 Pull Request。启动文件和表结构有变动时，写清涉及的模块和验证结果。
 3. 提交源代码和 SQL 脚本。本机数据库、编译产物和 Qt Creator 的本机配置由 `.gitignore` 排除。
 
-基础版共用 `users.id`、`books.id` 和 `loans.id`。`loans.returned_at` 为空表示尚未归还，日期统一用同一时区的 ISO 8601 格式。借还时用同一事务更新库存和借阅记录。首次联调一起跑「录书 → 查书 → 借书 → 后台查记录 → 还书」。
+MySQL 基础表共用 `users.id`、`readers.id`、`books.id` 和 `loans.id`。读者通过 `readers.user_id` 关联账号。借阅的 `reader_id` 指向 `readers.id`，`returned_at` 为空表示尚未归还。应还日保存为日期，业务时间戳按 UTC 保存。借还时用同一事务维护馆藏状态和借阅记录。首次联调一起跑「录书 → 查书 → 借书 → 后台查记录 → 还书」。
