@@ -53,3 +53,19 @@ CREATE TABLE IF NOT EXISTS reservations (
     INDEX idx_reservations_reader_status (reader_id, status, expires_at),
     INDEX idx_reservations_book_queue (book_id, status, requested_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS catalog_categories (
+    name VARCHAR(80) NOT NULL PRIMARY KEY
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci;
+
+INSERT INTO catalog_categories (name)
+SELECT MIN(category COLLATE utf8mb4_0900_bin)
+FROM books
+WHERE category <> ''
+GROUP BY category COLLATE utf8mb4_0900_as_ci
+ON DUPLICATE KEY UPDATE name = catalog_categories.name;
+
+UPDATE books b
+JOIN catalog_categories c ON b.category COLLATE utf8mb4_0900_as_ci = c.name
+SET b.category = c.name
+WHERE b.category COLLATE utf8mb4_0900_bin <> c.name COLLATE utf8mb4_0900_bin;

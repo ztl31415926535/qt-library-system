@@ -69,9 +69,9 @@ QString openMysql(const QString &path)
             "r.id, r.user_id, r.card_no, r.full_name, r.contact, "
             "b.id, b.title, b.author, b.category, b.total_copies, b.available_copies, b.is_active, "
             "l.id, l.reader_id, l.book_id, l.borrowed_at, l.due_at, l.returned_at, "
-            "s.id, s.reader_id, s.book_id, s.requested_at, s.status, s.expires_at "
+            "s.id, s.reader_id, s.book_id, s.requested_at, s.status, s.expires_at, c.name "
             "FROM users u CROSS JOIN readers r CROSS JOIN books b CROSS JOIN loans l "
-            "CROSS JOIN reservations s WHERE 1 = 0")))
+            "CROSS JOIN reservations s CROSS JOIN catalog_categories c WHERE 1 = 0")))
     {
         return QStringLiteral("MySQL 连接成功，请先导入 database/mysql/schema.sql 并检查表的访问权限。");
     }

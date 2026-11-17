@@ -1,45 +1,328 @@
 #include "../pages.h"
-
+#include "catalog.h"
+#include "dialogs.h"
+#include <QCheckBox>
+#include <QComboBox>
+#include <QFrame>
+#include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
-#include <QSqlError>
-#include <QSqlQueryModel>
+#include <QShowEvent>
+#include <QSignalBlocker>
+#include <QStandardItemModel>
 #include <QTableView>
+#include <QTimer>
 #include <QVBoxLayout>
-#include <QWidget>
 
-QWidget *createCatalogPage(bool admin)
-{
-    if (admin) {
-        return new QLabel(QStringLiteral("图书管理：录入、修改、下架图书和维护分类"));
+namespace Catalog {
+namespace {
+class Page : public QWidget {
+public:
+    explicit Page(bool administrator) : admin(administrator), service(administrator)
+    {
+        setObjectName(QStringLiteral("catalogPage"));
+        setStyleSheet(Catalog::styleSheet());
+        setAttribute(Qt::WA_StyledBackground, true);
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(20, 18, 20, 18);
+        layout->setSpacing(12);
+        auto *top = new QHBoxLayout;
+        auto *titles = new QVBoxLayout;
+        auto *title = new QLabel(admin ? QStringLiteral("图书管理") : QStringLiteral("发现好书"));
+        title->setProperty("role", "title");
+        auto *subtitle = new QLabel(admin ? QStringLiteral("维护馆藏、分类与库存，让每一本书都有迹可循。")
+                                         : QStringLiteral("按书名、作者或分类检索，找到现在可以借阅的书。"));
+        subtitle->setProperty("role", "muted");
+        subtitle->setWordWrap(true);
+        titles->addWidget(title);
+        titles->addWidget(subtitle);
+        top->addLayout(titles, 1);
+        if (admin) {
+            auto *categories = new QPushButton(QStringLiteral("分类维护"));
+            categories->setObjectName(QStringLiteral("manageCategories"));
+            top->addWidget(categories);
+            connect(categories, &QPushButton::clicked, this, [this] {
+                manageCategories(this, service); reloadCategories(); refresh();
+            });
+            auto *add = new QPushButton(QStringLiteral("＋ 新增图书"));
+            add->setObjectName(QStringLiteral("addBook"));
+            add->setProperty("primary", true);
+            top->addWidget(add);
+            connect(add, &QPushButton::clicked, this, [this] {
+                if (const qint64 id = editBook(this, service, nullptr); id != 0) {
+                    resetFilters(); refresh(id);
+                    notice->setText(QStringLiteral("图书已添加并上架。"));
+                }
+            });
+        }
+        layout->addLayout(top);
+        auto *cards = new QHBoxLayout;
+        cards->setSpacing(12);
+        titleCount = addCard(cards, QStringLiteral("匹配图书 · 种"));
+        availableCount = addCard(cards, QStringLiteral("匹配库存可借 · 册"));
+        borrowedCount = addCard(cards, QStringLiteral("匹配已借出 · 册"));
+        layout->addLayout(cards);
+        auto *searchRow = new QHBoxLayout;
+        field = new QComboBox;
+        field->setObjectName(QStringLiteral("searchField"));
+        field->addItems({QStringLiteral("书名 / 作者"), QStringLiteral("仅书名"), QStringLiteral("仅作者")});
+        field->setAccessibleName(QStringLiteral("搜索范围"));
+        keyword = new QLineEdit;
+        keyword->setObjectName(QStringLiteral("searchKeyword"));
+        keyword->setAccessibleName(QStringLiteral("搜索关键词"));
+        keyword->setPlaceholderText(QStringLiteral("输入关键词，支持模糊查询…"));
+        keyword->setClearButtonEnabled(true);
+        auto *search = new QPushButton(QStringLiteral("查询"));
+        search->setObjectName(QStringLiteral("searchBooks"));
+        search->setProperty("primary", true);
+        auto *reset = new QPushButton(QStringLiteral("重置"));
+        reset->setObjectName(QStringLiteral("resetFilters"));
+        searchRow->addWidget(field);
+        searchRow->addWidget(keyword, 1);
+        searchRow->addWidget(search);
+        searchRow->addWidget(reset);
+        layout->addLayout(searchRow);
+        auto *filters = new QHBoxLayout;
+        filters->addWidget(new QLabel(QStringLiteral("分类")));
+        category = new QComboBox;
+        category->setObjectName(QStringLiteral("categoryFilter"));
+        category->setMinimumWidth(140);
+        category->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        category->setAccessibleName(QStringLiteral("分类筛选"));
+        filters->addWidget(category);
+        state = new QComboBox;
+        state->setObjectName(QStringLiteral("stateFilter"));
+        state->addItem(QStringLiteral("全部状态"), -1);
+        state->addItem(QStringLiteral("已上架"), 1);
+        state->addItem(QStringLiteral("已下架"), 0);
+        state->setAccessibleName(QStringLiteral("上架状态筛选"));
+        filters->addWidget(state);
+        state->setVisible(admin);
+        availableOnly = new QCheckBox(QStringLiteral("只看有库存"));
+        availableOnly->setObjectName(QStringLiteral("availableOnly"));
+        filters->addWidget(availableOnly);
+        filters->addStretch();
+        auto *reload = new QPushButton(QStringLiteral("刷新"));
+        reload->setObjectName(QStringLiteral("refreshBooks"));
+        filters->addWidget(reload);
+        layout->addLayout(filters);
+        table = new QTableView;
+        table->setObjectName(QStringLiteral("bookTable"));
+        model = new QStandardItemModel(table);
+        model->setHorizontalHeaderLabels({QStringLiteral("编号"), QStringLiteral("书名"), QStringLiteral("作者"),
+            QStringLiteral("分类"), QStringLiteral("总册数"), QStringLiteral("可借"), QStringLiteral("借出"), QStringLiteral("状态")});
+        table->setModel(model);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setAlternatingRowColors(true);
+        table->setShowGrid(false);
+        table->setWordWrap(false);
+        table->verticalHeader()->hide();
+        table->verticalHeader()->setDefaultSectionSize(44);
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+        table->horizontalHeader()->setMinimumSectionSize(65);
+        table->setColumnHidden(7, !admin);
+        table->setSortingEnabled(true);
+        table->sortByColumn(0, Qt::DescendingOrder);
+        layout->addWidget(table, 1);
+        empty = new QLabel;
+        empty->setObjectName(QStringLiteral("emptyState"));
+        empty->setAlignment(Qt::AlignCenter);
+        empty->setProperty("role", "muted");
+        empty->setWordWrap(true);
+        layout->addWidget(empty);
+        auto *actions = new QHBoxLayout;
+        details = new QPushButton(QStringLiteral("查看详情"));
+        details->setObjectName(QStringLiteral("bookDetails"));
+        actions->addWidget(details);
+        edit = new QPushButton(QStringLiteral("编辑图书"));
+        edit->setObjectName(QStringLiteral("editBook"));
+        toggle = new QPushButton(QStringLiteral("下架图书"));
+        toggle->setObjectName(QStringLiteral("toggleBook"));
+        actions->addWidget(edit);
+        actions->addWidget(toggle);
+        edit->setVisible(admin);
+        toggle->setVisible(admin);
+        actions->addStretch();
+        auto *tip = new QLabel(admin ? QStringLiteral("下架保留历史记录；可再次上架。") : QStringLiteral("选中图书查看详情；借还请前往借还书页面。"));
+        tip->setProperty("role", "muted");
+        tip->setWordWrap(true);
+        actions->addWidget(tip);
+        layout->addLayout(actions);
+        notice = new QLabel;
+        notice->setObjectName(QStringLiteral("catalogNotice"));
+        notice->setWordWrap(true);
+        notice->setTextFormat(Qt::PlainText);
+        layout->addWidget(notice);
+        timer = new QTimer(this);
+        timer->setSingleShot(true);
+        timer->setInterval(250);
+        connect(timer, &QTimer::timeout, this, [this] { refresh(); });
+        connect(keyword, &QLineEdit::textChanged, this, [this] { timer->start(); });
+        connect(keyword, &QLineEdit::returnPressed, this, [this] { refresh(); });
+        connect(search, &QPushButton::clicked, this, [this] { refresh(); });
+        connect(field, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
+        connect(category, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
+        connect(state, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
+        connect(availableOnly, &QCheckBox::toggled, this, [this] { refresh(); });
+        connect(reset, &QPushButton::clicked, this, [this] { resetFilters(); refresh(); });
+        connect(reload, &QPushButton::clicked, this, [this] { reloadCategories(); refresh(); });
+        connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateActions(); });
+        connect(details, &QPushButton::clicked, this, [this] { if (auto *book = selected()) showDetails(this, *book, admin); });
+        connect(table, &QTableView::doubleClicked, this, [this] { if (auto *book = selected()) showDetails(this, *book, admin); });
+        connect(edit, &QPushButton::clicked, this, [this] {
+            const auto *book = selected();
+            if (!book) return;
+            const Book snapshot = *book;
+            if (const qint64 id = editBook(this, service, &snapshot); id != 0) {
+                refresh(id);
+                notice->setText(QStringLiteral("图书已保存；若不再符合筛选条件，会从当前列表隐藏。"));
+            }
+        });
+        connect(toggle, &QPushButton::clicked, this, [this] {
+            const auto *book = selected();
+            if (!book) return;
+            const Book snapshot = *book;
+            const QString action = snapshot.active ? QStringLiteral("下架") : QStringLiteral("上架");
+            QMessageBox confirm(QMessageBox::Question, QStringLiteral("确认%1").arg(action),
+                QStringLiteral("确定%1《%2》？\n%3").arg(action, snapshot.title,
+                    snapshot.active ? QStringLiteral("读者查询将不再显示此书，已有借阅记录和库存会保留。") : QStringLiteral("上架后读者可以查询此书。")),
+                QMessageBox::Yes | QMessageBox::No, this);
+            confirm.setTextFormat(Qt::PlainText);
+            confirm.setDefaultButton(QMessageBox::No);
+            if (confirm.exec() != QMessageBox::Yes) return;
+            const auto error = service.setActive(snapshot, !snapshot.active);
+            refresh(snapshot.id);
+            notice->setText(error.isEmpty() ? QStringLiteral("图书已%1。").arg(action) : error);
+        });
+        reloadCategories();
+        refresh();
     }
 
-    auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    auto *status = new QLabel;
-    auto *refreshButton = new QPushButton(QStringLiteral("刷新图书列表"));
-    auto *table = new QTableView;
-    auto *model = new QSqlQueryModel(table);
-    table->setModel(model);
-    layout->addWidget(refreshButton);
-    layout->addWidget(status);
-    layout->addWidget(table);
+protected:
+    void showEvent(QShowEvent *event) override
+    {
+        QWidget::showEvent(event);
+        // Returning from the other role or the loan module reads current inventory.
+        reloadCategories();
+        refresh();
+    }
 
-    const auto refresh = [model, status] {
-        model->setQuery(QStringLiteral(
-            "SELECT title, author, category, available_copies FROM books WHERE is_active = 1 ORDER BY title"));
-        if (model->lastError().isValid()) {
-            status->setText(QStringLiteral("读取图书失败：%1").arg(model->lastError().text()));
-            return;
+private:
+    QLabel *addCard(QHBoxLayout *row, const QString &text)
+    {
+        auto *card = new QFrame;
+        card->setProperty("role", "card");
+        auto *layout = new QVBoxLayout(card);
+        layout->setContentsMargins(16, 10, 16, 10);
+        auto *label = new QLabel(text);
+        label->setProperty("role", "muted");
+        auto *value = new QLabel(QStringLiteral("0"));
+        value->setProperty("role", "metric");
+        layout->addWidget(label);
+        layout->addWidget(value);
+        row->addWidget(card, 1);
+        return value;
+    }
+    const Book *selected() const
+    {
+        const auto rows = table->selectionModel()->selectedRows();
+        if (rows.isEmpty()) return nullptr;
+        const auto id = model->index(rows.first().row(), 0).data().toLongLong();
+        for (const auto &book : books) if (book.id == id) return &book;
+        return nullptr;
+    }
+    void updateActions()
+    {
+        const Book *book = selected();
+        details->setEnabled(book != nullptr);
+        edit->setEnabled(book != nullptr && admin);
+        toggle->setEnabled(book != nullptr && admin);
+        toggle->setText(book && !book->active ? QStringLiteral("重新上架") : QStringLiteral("下架图书"));
+    }
+    void reloadCategories()
+    {
+        const QSignalBlocker blocker(category);
+        const auto previous = category->currentData();
+        const bool wasUncategorized = category->currentIndex() == 1;
+        QStringList names;
+        categoryError = service.categories(names);
+        category->clear();
+        category->addItem(QStringLiteral("全部分类"), QStringLiteral(""));
+        category->addItem(QStringLiteral("未分类"), QStringLiteral(""));
+        for (const auto &name : names) category->addItem(name, name);
+        category->setCurrentIndex(wasUncategorized ? 1 : qMax(0, category->findData(previous)));
+    }
+    void resetFilters()
+    {
+        const QSignalBlocker a(keyword), b(field), c(category), d(state), e(availableOnly);
+        keyword->clear(); field->setCurrentIndex(0); category->setCurrentIndex(0);
+        state->setCurrentIndex(0); availableOnly->setChecked(false);
+        timer->stop();
+    }
+    void refresh(qint64 selectId = 0)
+    {
+        timer->stop();
+        if (selectId == 0) if (const auto *book = selected()) selectId = book->id;
+        Filter filter{keyword->text(), field->currentIndex(), category->currentData().toString(),
+                      state->currentData().toInt(), availableOnly->isChecked(), category->currentIndex() == 1};
+        const auto error = service.list(filter, books);
+        table->setSortingEnabled(false);
+        model->removeRows(0, model->rowCount());
+        qint64 available = 0, borrowed = 0;
+        for (const auto &book : books) {
+            QList<QStandardItem *> cells;
+            const QList<QVariant> values{book.id, book.title, book.author,
+                book.category.isEmpty() ? QStringLiteral("未分类") : book.category,
+                book.total, book.available, book.total - book.available,
+                book.active ? QStringLiteral("已上架") : QStringLiteral("已下架")};
+            for (int col = 0; col < values.size(); ++col) {
+                auto *cell = new QStandardItem;
+                cell->setData(values[col], Qt::DisplayRole);
+                cell->setToolTip(values[col].toString());
+                if (col == 0 || col >= 4) cell->setTextAlignment(Qt::AlignCenter);
+                cells.append(cell);
+            }
+            cells[5]->setForeground(QColor(book.available > 0 ? "#16715b" : "#9b6311"));
+            if (!book.active) cells[7]->setForeground(QColor("#8d5964"));
+            model->appendRow(cells);
+            available += book.available;
+            borrowed += book.total - book.available;
         }
-        model->setHeaderData(0, Qt::Horizontal, QStringLiteral("书名"));
-        model->setHeaderData(1, Qt::Horizontal, QStringLiteral("作者"));
-        model->setHeaderData(2, Qt::Horizontal, QStringLiteral("分类"));
-        model->setHeaderData(3, Qt::Horizontal, QStringLiteral("可借数量"));
-        status->setText(model->rowCount() == 0 ? QStringLiteral("暂无图书") : QString());
-    };
-
-    QObject::connect(refreshButton, &QPushButton::clicked, page, refresh);
-    refresh();
-    return page;
+        table->setSortingEnabled(true);
+        for (int row = 0; row < model->rowCount(); ++row)
+            if (model->index(row, 0).data().toLongLong() == selectId) { table->selectRow(row); break; }
+        titleCount->setText(error.isEmpty() ? QString::number(books.size()) : QStringLiteral("—"));
+        availableCount->setText(error.isEmpty() ? QString::number(available) : QStringLiteral("—"));
+        borrowedCount->setText(error.isEmpty() ? QString::number(borrowed) : QStringLiteral("—"));
+        const bool filtered = !filter.keyword.trimmed().isEmpty() || !filter.category.isEmpty() || filter.uncategorizedOnly || filter.availableOnly || (admin && filter.state >= 0);
+        empty->setVisible(books.isEmpty());
+        empty->setText(!error.isEmpty() ? QStringLiteral("暂时无法读取图书，请检查下方提示后点击刷新。")
+            : filtered ? QStringLiteral("没有符合条件的图书，试试其他关键词或点击“重置”。")
+            : admin ? QStringLiteral("馆藏还是空的，点击右上角“新增图书”录入第一本书。")
+                    : QStringLiteral("暂无上架图书，管理员录入并上架后会显示在这里。"));
+        notice->setText(!error.isEmpty() ? error : !categoryError.isEmpty() ? categoryError
+            : QStringLiteral("共 %1 种图书 · 点击列标题可排序 · 数据已刷新").arg(books.size()));
+        updateActions();
+    }
+    bool admin;
+    Service service;
+    QVector<Book> books;
+    QString categoryError;
+    QLineEdit *keyword;
+    QComboBox *field, *category, *state;
+    QCheckBox *availableOnly;
+    QTableView *table;
+    QStandardItemModel *model;
+    QLabel *titleCount, *availableCount, *borrowedCount, *empty, *notice;
+    QPushButton *details, *edit, *toggle;
+    QTimer *timer;
+};
 }
+}
+
+QWidget *createCatalogPage(bool admin) { return new Catalog::Page(admin); }

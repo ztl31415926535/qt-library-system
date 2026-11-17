@@ -25,3 +25,16 @@ CREATE TABLE IF NOT EXISTS loans (
     due_at TEXT NOT NULL,
     returned_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS catalog_categories (
+    name TEXT NOT NULL PRIMARY KEY COLLATE NOCASE
+);
+
+INSERT OR IGNORE INTO catalog_categories(name)
+SELECT DISTINCT category FROM books WHERE category <> '';
+
+UPDATE books SET category = (
+    SELECT name FROM catalog_categories WHERE name = books.category COLLATE NOCASE
+) WHERE category <> '';
+
+CREATE INDEX IF NOT EXISTS idx_books_catalog ON books(is_active, category);

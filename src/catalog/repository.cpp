@@ -1,0 +1,431 @@
+#include "catalog.h"
+
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QVariant>
+
+namespace Catalog
+{
+namespace
+{
+QString failed(const QSqlQuery &query)
+{
+    return QStringLiteral("数据库操作失败：%1").arg(query.lastError().text());
+}
+
+bool isSqlite(const QSqlDatabase &database)
+{
+    return database.driverName() == QStringLiteral("QSQLITE");
+}
+
+bool duplicateCategory(const QSqlDatabase &database, const QSqlError &error)
+{
+    const auto codes = error.nativeErrorCode().split(QLatin1Char(';'));
+    if (isSqlite(database))
+    {
+        return codes.contains(QStringLiteral("19")) || codes.contains(QStringLiteral("1555"))
+            || codes.contains(QStringLiteral("2067"));
+    }
+    return codes.contains(QStringLiteral("1062"));
+}
+
+class Transaction
+{
+public:
+    explicit Transaction(QSqlDatabase database) : db(database), started(db.transaction())
+    {
+    }
+
+    ~Transaction()
+    {
+        if (started)
+        {
+            db.rollback();
+        }
+    }
+
+    QString beginError() const
+    {
+        return started ? QString() : QStringLiteral("无法开始保存：%1").arg(db.lastError().text());
+    }
+
+    QString commit()
+    {
+        if (!db.commit())
+        {
+            return QStringLiteral("保存失败：%1").arg(db.lastError().text());
+        }
+        started = false;
+        return {};
+    }
+
+private:
+    QSqlDatabase db;
+    bool started;
+};
+
+QString literalLike(QString value)
+{
+    value.replace(QStringLiteral("!"), QStringLiteral("!!"));
+    value.replace(QStringLiteral("%"), QStringLiteral("!%"));
+    value.replace(QStringLiteral("_"), QStringLiteral("!_"));
+    return QStringLiteral("%") + value + QStringLiteral("%");
+}
+
+QString exactMatch(const QSqlDatabase &database, const QString &column, const QString &parameter)
+{
+    if (isSqlite(database))
+    {
+        return QStringLiteral("%1 COLLATE BINARY = %2").arg(column, parameter);
+    }
+    return QStringLiteral("CAST(%1 AS BINARY) = CAST(%2 AS BINARY)").arg(column, parameter);
+}
+
+QString lockCategory(const QSqlDatabase &database, const QString &name, const QString &missingMessage)
+{
+    if (name.isEmpty())
+    {
+        return missingMessage;
+    }
+    QSqlQuery query(database);
+    QString sql = QStringLiteral("SELECT 1 FROM catalog_categories WHERE name=:candidate AND ")
+        + exactMatch(database, QStringLiteral("name"), QStringLiteral(":exact"));
+    if (!isSqlite(database))
+    {
+        sql += QStringLiteral(" FOR UPDATE");
+    }
+    if (!query.prepare(sql))
+    {
+        return failed(query);
+    }
+    query.bindValue(QStringLiteral(":candidate"), name);
+    query.bindValue(QStringLiteral(":exact"), name);
+    if (!query.exec())
+    {
+        return failed(query);
+    }
+    if (!query.next())
+    {
+        return query.lastError().isValid() ? failed(query) : missingMessage;
+    }
+    return {};
+}
+
+void bindBook(QSqlQuery &query, const Book &book)
+{
+    query.bindValue(QStringLiteral(":title"), book.title);
+    query.bindValue(QStringLiteral(":author"), book.author);
+    query.bindValue(QStringLiteral(":category"), book.category);
+    query.bindValue(QStringLiteral(":total"), book.total);
+    query.bindValue(QStringLiteral(":available"), book.available);
+    query.bindValue(QStringLiteral(":active"), book.active ? 1 : 0);
+}
+}
+
+Repository::Repository(QSqlDatabase database) : db(database)
+{
+}
+
+QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books) const
+{
+    books.clear();
+    QString sql = QStringLiteral("SELECT id,title,author,category,total_copies,available_copies,is_active FROM books WHERE 1=1");
+    const bool filterState = admin && filter.state >= 0;
+    const bool filterCategory = !filter.uncategorizedOnly && !filter.category.isEmpty();
+    const QString keyword = filter.keyword.trimmed();
+    if (!admin)
+    {
+        sql += QStringLiteral(" AND is_active=1");
+    }
+    else if (filterState)
+    {
+        sql += QStringLiteral(" AND is_active=:state");
+    }
+    if (filter.availableOnly)
+    {
+        sql += QStringLiteral(" AND available_copies>0");
+    }
+    if (filter.uncategorizedOnly)
+    {
+        sql += QStringLiteral(" AND category=''");
+    }
+    else if (filterCategory)
+    {
+        sql += QStringLiteral(" AND ") + exactMatch(db, QStringLiteral("category"), QStringLiteral(":category"));
+    }
+    if (!keyword.isEmpty())
+    {
+        if (filter.field == 1)
+        {
+            sql += QStringLiteral(" AND title LIKE :titleKeyword ESCAPE '!'");
+        }
+        else if (filter.field == 2)
+        {
+            sql += QStringLiteral(" AND author LIKE :authorKeyword ESCAPE '!'");
+        }
+        else
+        {
+            sql += QStringLiteral(" AND (title LIKE :titleKeyword ESCAPE '!' OR author LIKE :authorKeyword ESCAPE '!')");
+        }
+    }
+    sql += QStringLiteral(" ORDER BY id DESC");
+    QSqlQuery query(db);
+    if (!query.prepare(sql))
+    {
+        return failed(query);
+    }
+    if (filterState)
+    {
+        query.bindValue(QStringLiteral(":state"), filter.state);
+    }
+    if (filterCategory)
+    {
+        query.bindValue(QStringLiteral(":category"), filter.category);
+    }
+    if (!keyword.isEmpty())
+    {
+        const QString pattern = literalLike(keyword);
+        if (filter.field != 2)
+        {
+            query.bindValue(QStringLiteral(":titleKeyword"), pattern);
+        }
+        if (filter.field != 1)
+        {
+            query.bindValue(QStringLiteral(":authorKeyword"), pattern);
+        }
+    }
+    if (!query.exec())
+    {
+        return failed(query);
+    }
+    while (query.next())
+    {
+        books.push_back({query.value(0).toLongLong(), query.value(1).toString(), query.value(2).toString(),
+                         query.value(3).toString(), query.value(4).toInt(), query.value(5).toInt(), query.value(6).toBool()});
+    }
+    if (query.lastError().isValid())
+    {
+        books.clear();
+        return failed(query);
+    }
+    return {};
+}
+
+QString Repository::categories(QStringList &names) const
+{
+    names.clear();
+    QSqlQuery query(db);
+    if (!query.exec(QStringLiteral("SELECT name FROM catalog_categories ORDER BY name")))
+    {
+        return failed(query);
+    }
+    while (query.next())
+    {
+        names.append(query.value(0).toString());
+    }
+    if (query.lastError().isValid())
+    {
+        names.clear();
+        return failed(query);
+    }
+    return {};
+}
+
+QString Repository::insert(const Book &book, qint64 &id) const
+{
+    Transaction transaction(db);
+    if (const auto error = transaction.beginError(); !error.isEmpty())
+    {
+        return error;
+    }
+    if (!book.category.isEmpty())
+    {
+        const auto error = lockCategory(db, book.category, QStringLiteral("分类已被修改，请刷新后重新选择。"));
+        if (!error.isEmpty())
+        {
+            return error;
+        }
+    }
+    QSqlQuery query(db);
+    if (!query.prepare(QStringLiteral("INSERT INTO books(title,author,category,total_copies,available_copies,is_active) "
+                                      "VALUES(:title,:author,:category,:total,:available,:active)")))
+    {
+        return failed(query);
+    }
+    bindBook(query, book);
+    if (!query.exec())
+    {
+        return failed(query);
+    }
+    bool validId = false;
+    const qint64 insertedId = query.lastInsertId().toLongLong(&validId);
+    if (query.numRowsAffected() != 1 || !validId || insertedId <= 0)
+    {
+        return QStringLiteral("无法确认新增图书的编号，请重试。");
+    }
+    query.finish();
+    if (const auto error = transaction.commit(); !error.isEmpty())
+    {
+        return error;
+    }
+    id = insertedId;
+    return {};
+}
+
+QString Repository::update(const Book &before, const Book &after) const
+{
+    const QString conflict = QStringLiteral("图书、库存或分类已发生变化。请关闭编辑窗口、刷新列表后重试。");
+    Transaction transaction(db);
+    if (const auto error = transaction.beginError(); !error.isEmpty())
+    {
+        return error;
+    }
+    if (!after.category.isEmpty())
+    {
+        if (const auto error = lockCategory(db, after.category, conflict); !error.isEmpty())
+        {
+            return error;
+        }
+    }
+
+    const bool unchanged = before.title == after.title && before.author == after.author
+        && before.category == after.category && before.total == after.total
+        && before.available == after.available && before.active == after.active;
+    QString sql = unchanged ? QStringLiteral("SELECT 1 FROM books")
+                           : QStringLiteral("UPDATE books SET title=:title,author=:author,category=:category,"
+                                            "total_copies=:total,available_copies=:available,is_active=:active");
+    sql += QStringLiteral(" WHERE id=:id AND ")
+        + exactMatch(db, QStringLiteral("title"), QStringLiteral(":oldTitle")) + QStringLiteral(" AND ")
+        + exactMatch(db, QStringLiteral("author"), QStringLiteral(":oldAuthor")) + QStringLiteral(" AND ")
+        + exactMatch(db, QStringLiteral("category"), QStringLiteral(":oldCategory"))
+        + QStringLiteral(" AND total_copies=:oldTotal AND available_copies=:oldAvailable AND is_active=:oldActive");
+    if (unchanged && !isSqlite(db))
+    {
+        sql += QStringLiteral(" FOR UPDATE");
+    }
+    QSqlQuery query(db);
+    if (!query.prepare(sql))
+    {
+        return failed(query);
+    }
+    if (!unchanged)
+    {
+        bindBook(query, after);
+    }
+    query.bindValue(QStringLiteral(":id"), before.id);
+    query.bindValue(QStringLiteral(":oldTitle"), before.title);
+    query.bindValue(QStringLiteral(":oldAuthor"), before.author);
+    query.bindValue(QStringLiteral(":oldCategory"), before.category);
+    query.bindValue(QStringLiteral(":oldTotal"), before.total);
+    query.bindValue(QStringLiteral(":oldAvailable"), before.available);
+    query.bindValue(QStringLiteral(":oldActive"), before.active ? 1 : 0);
+    if (!query.exec())
+    {
+        return failed(query);
+    }
+    if (unchanged ? !query.next() : query.numRowsAffected() != 1)
+    {
+        return query.lastError().isValid() ? failed(query) : conflict;
+    }
+    query.finish();
+    return transaction.commit();
+}
+
+QString Repository::addCategory(const QString &name) const
+{
+    QSqlQuery query(db);
+    if (!query.prepare(QStringLiteral("INSERT INTO catalog_categories(name) VALUES(:name)")))
+    {
+        return failed(query);
+    }
+    query.bindValue(QStringLiteral(":name"), name);
+    if (!query.exec())
+    {
+        return duplicateCategory(db, query.lastError())
+            ? QStringLiteral("这个分类已经存在（英文名称不区分大小写）。") : failed(query);
+    }
+    return {};
+}
+
+QString Repository::renameCategory(const QString &before, const QString &after) const
+{
+    const QString conflict = QStringLiteral("分类已发生变化，请刷新后重试。");
+    Transaction transaction(db);
+    if (const auto error = transaction.beginError(); !error.isEmpty())
+    {
+        return error;
+    }
+    if (const auto error = lockCategory(db, before, conflict); !error.isEmpty())
+    {
+        return error;
+    }
+    if (before == after)
+    {
+        return transaction.commit();
+    }
+
+    QSqlQuery query(db);
+    if (!query.prepare(QStringLiteral("UPDATE catalog_categories SET name=:after WHERE name=:before")))
+    {
+        return failed(query);
+    }
+    query.bindValue(QStringLiteral(":before"), before);
+    query.bindValue(QStringLiteral(":after"), after);
+    if (!query.exec())
+    {
+        return duplicateCategory(db, query.lastError())
+            ? QStringLiteral("目标分类名已存在，请使用其他名称。") : failed(query);
+    }
+    if (query.numRowsAffected() != 1)
+    {
+        return conflict;
+    }
+    query.finish();
+    if (!query.prepare(QStringLiteral("UPDATE books SET category=:after WHERE ")
+                       + exactMatch(db, QStringLiteral("category"), QStringLiteral(":before"))))
+    {
+        return failed(query);
+    }
+    query.bindValue(QStringLiteral(":before"), before);
+    query.bindValue(QStringLiteral(":after"), after);
+    if (!query.exec())
+    {
+        return failed(query);
+    }
+    query.finish();
+    return transaction.commit();
+}
+
+QString Repository::deleteCategory(const QString &name) const
+{
+    const QString conflict = QStringLiteral("无法删除：分类仍被图书使用（含下架图书），或已被修改。请先调整图书分类再刷新。");
+    Transaction transaction(db);
+    if (const auto error = transaction.beginError(); !error.isEmpty())
+    {
+        return error;
+    }
+    if (const auto error = lockCategory(db, name, conflict); !error.isEmpty())
+    {
+        return error;
+    }
+    QSqlQuery query(db);
+    if (!query.prepare(QStringLiteral("DELETE FROM catalog_categories WHERE name=:name "
+                                      "AND NOT EXISTS(SELECT 1 FROM books WHERE ")
+                       + exactMatch(db, QStringLiteral("category"), QStringLiteral(":bookCategory")) + QLatin1Char(')')))
+    {
+        return failed(query);
+    }
+    query.bindValue(QStringLiteral(":name"), name);
+    query.bindValue(QStringLiteral(":bookCategory"), name);
+    if (!query.exec())
+    {
+        return failed(query);
+    }
+    if (query.numRowsAffected() != 1)
+    {
+        return conflict;
+    }
+    query.finish();
+    return transaction.commit();
+}
+}

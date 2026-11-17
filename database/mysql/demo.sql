@@ -9,6 +9,8 @@ INSERT INTO readers (user_id, card_no, full_name)
 SELECT id, CASE username WHEN 'demo_reader_a' THEN '0001' ELSE '0002' END, display_name
 FROM users WHERE username IN ('demo_reader_a', 'demo_reader_b');
 
+INSERT INTO catalog_categories (name) VALUES ('文学');
+
 INSERT INTO books (title, author, category, total_copies, available_copies)
 VALUES ('活着', '余华', '文学', 1, 1);
 
