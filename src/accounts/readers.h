@@ -35,4 +35,5 @@ QString readMyProfile(QSqlDatabase database, const Session &session, ReaderRecor
 QString createReader(QSqlDatabase database, const Session &session, const NewReader &reader);
 QString updateReader(QSqlDatabase database, const Session &session, qint64 readerId,
                      const QString &fullName, const QString &contact);
+QString deactivateReader(QSqlDatabase database, const Session &session, qint64 readerId);
 }

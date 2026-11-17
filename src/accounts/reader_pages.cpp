@@ -10,6 +10,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSqlDatabase>
 #include <QStandardItemModel>
@@ -189,9 +190,12 @@ QWidget *createReaderManagementPage(
     auto *history = new QPushButton(QStringLiteral("查看借阅记录"));
     history->setObjectName(QStringLiteral("readerHistory"));
     history->setVisible(static_cast<bool>(openHistory));
+    auto *deactivate = new QPushButton(QStringLiteral("注销账号"));
+    deactivate->setObjectName(QStringLiteral("deactivateReader"));
     footer->addWidget(status, 1);
     footer->addWidget(edit);
     footer->addWidget(history);
+    footer->addWidget(deactivate);
     layout->addLayout(footer);
 
     const auto selection = [=]() -> std::optional<ReaderRecord>
@@ -212,6 +216,7 @@ QWidget *createReaderManagementPage(
         const auto selected = selection();
         edit->setEnabled(selected && selected->active);
         history->setEnabled(selected && static_cast<bool>(openHistory));
+        deactivate->setEnabled(selected && selected->active);
     };
     const auto reload = [=]
     {
@@ -269,6 +274,33 @@ QWidget *createReaderManagementPage(
         {
             openHistory(selected->id);
         }
+    });
+    QObject::connect(deactivate, &QPushButton::clicked, page, [=]
+    {
+        const auto selected = selection();
+        if (!selected || !selected->active)
+        {
+            return;
+        }
+        QMessageBox confirmation(QMessageBox::Warning, QStringLiteral("注销读者账号"),
+            QStringLiteral("注销 %1（证号 %2）后，该账号将无法登录，已有记录仍可查询。")
+                .arg(selected->fullName, selected->cardNumber),
+            QMessageBox::Yes | QMessageBox::Cancel, page);
+        confirmation.setTextFormat(Qt::PlainText);
+        confirmation.button(QMessageBox::Yes)->setText(QStringLiteral("注销"));
+        confirmation.button(QMessageBox::Cancel)->setText(QStringLiteral("取消"));
+        confirmation.setDefaultButton(QMessageBox::Cancel);
+        if (confirmation.exec() != QMessageBox::Yes)
+        {
+            return;
+        }
+        const QString error = deactivateReader(database, session, selected->id);
+        if (!error.isEmpty())
+        {
+            status->setText(error);
+            return;
+        }
+        reload();
     });
     reload();
     return page;

@@ -2,9 +2,11 @@
 #include "accounts/login_page.h"
 #include "accounts/reader_pages.h"
 #include "database.h"
+#include "loans/reader_history.h"
 #include "pages.h"
 
 #include <QApplication>
+#include <QDialog>
 #include <QFile>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -125,7 +127,15 @@ private:
         if (session.role == Role::Admin)
         {
             addPage(QStringLiteral("读者管理"), Accounts::createReaderManagementPage(
-                QSqlDatabase::database(), session, {}));
+                QSqlDatabase::database(), session, [this, session](qint64 readerId)
+                {
+                    QDialog dialog(this);
+                    dialog.setWindowTitle(QStringLiteral("读者借阅记录"));
+                    dialog.resize(780, 450);
+                    auto *layout = new QVBoxLayout(&dialog);
+                    layout->addWidget(createReaderLoanHistoryPage(QSqlDatabase::database(), session, readerId));
+                    dialog.exec();
+                }));
             addPage(QStringLiteral("图书管理"), createCatalogPage(true));
             addPage(QStringLiteral("借阅记录"), createLoansPage(true));
             addPage(QStringLiteral("逾期查询"), createServicesPage(true));

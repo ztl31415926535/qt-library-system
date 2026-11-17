@@ -347,4 +347,88 @@ QString updateReader(QSqlDatabase database, const Session &session, qint64 reade
     }
     return transaction.commit() ? QString() : failure;
 }
+
+QString deactivateReader(QSqlDatabase database, const Session &session, qint64 readerId)
+{
+    if (const QString error = requireAdministrator(database, session); !error.isEmpty())
+    {
+        return error;
+    }
+
+    const QString failure = QStringLiteral("注销未完成，请检查数据库连接后重试。");
+    Transaction transaction(database);
+    if (!transaction.started())
+    {
+        return failure;
+    }
+    QSqlQuery query(database);
+    if (!query.prepare(QStringLiteral("SELECT user_id FROM readers WHERE id = ? FOR UPDATE")))
+    {
+        return failure;
+    }
+    query.addBindValue(readerId);
+    if (!query.exec())
+    {
+        return failure;
+    }
+    if (!query.next())
+    {
+        return query.lastError().isValid() ? failure : QStringLiteral("该读者不存在，请刷新列表。");
+    }
+    const qint64 userId = query.value(0).toLongLong();
+    query.finish();
+    if (!query.prepare(QStringLiteral("SELECT is_active FROM users WHERE id = ? AND role = 'reader' FOR UPDATE")))
+    {
+        return failure;
+    }
+    query.addBindValue(userId);
+    if (!query.exec())
+    {
+        return failure;
+    }
+    if (!query.next())
+    {
+        return query.lastError().isValid() ? failure : QStringLiteral("该读者对应的账号失效，请刷新列表。");
+    }
+    if (!query.value(0).toBool())
+    {
+        return QStringLiteral("该读者账号已注销。");
+    }
+    query.finish();
+    const QString checkFailure = QStringLiteral("无法核对未还借阅或有效预约，本次注销未完成。");
+    if (!query.prepare(QStringLiteral(
+            "SELECT EXISTS(SELECT 1 FROM loans WHERE reader_id = ? AND returned_at IS NULL), "
+            "EXISTS(SELECT 1 FROM reservations WHERE reader_id = ? "
+            "AND (status = 'waiting' OR (status = 'ready' AND expires_at > UTC_TIMESTAMP(3))))")))
+    {
+        return checkFailure;
+    }
+    query.addBindValue(readerId);
+    query.addBindValue(readerId);
+    if (!query.exec() || !query.next())
+    {
+        return checkFailure;
+    }
+    if (query.value(0).toBool())
+    {
+        return QStringLiteral("该读者有未归还的借阅，请先完成还书。");
+    }
+    if (query.value(1).toBool())
+    {
+        return QStringLiteral("该读者有仍有效的预约，请先处理预约。");
+    }
+    query.finish();
+
+    if (!query.prepare(QStringLiteral("UPDATE users SET is_active = 0 WHERE id = ? AND role = 'reader' AND is_active = 1")))
+    {
+        return failure;
+    }
+    query.addBindValue(userId);
+    if (!query.exec() || query.numRowsAffected() != 1)
+    {
+        return failure;
+    }
+    query.finish();
+    return transaction.commit() ? QString() : failure;
+}
 }

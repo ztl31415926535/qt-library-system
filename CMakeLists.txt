@@ -19,6 +19,8 @@ add_executable(qt-library-system
     src/accounts/page.cpp
     src/catalog/page.cpp
     src/loans/page.cpp
+    src/loans/reader_history.cpp
+    src/loans/reader_history.h
     src/services/page.cpp
 )
 
