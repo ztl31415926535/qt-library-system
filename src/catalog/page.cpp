@@ -20,7 +20,8 @@ namespace Catalog {
 namespace {
 class Page : public QWidget {
 public:
-    explicit Page(bool administrator) : admin(administrator), service(administrator)
+    explicit Page(bool administrator, const CatalogActions &circulation = {})
+        : admin(administrator), service(administrator), circulation(circulation)
     {
         setObjectName(QStringLiteral("catalogPage"));
         setStyleSheet(Catalog::styleSheet());
@@ -62,12 +63,13 @@ public:
         cards->setSpacing(12);
         titleCount = addCard(cards, QStringLiteral("匹配图书 · 种"));
         availableCount = addCard(cards, QStringLiteral("匹配库存可借 · 册"));
-        borrowedCount = addCard(cards, QStringLiteral("匹配已借出 · 册"));
+        borrowedCount = addCard(cards, QStringLiteral("匹配已占用 · 册"));
         layout->addLayout(cards);
         auto *searchRow = new QHBoxLayout;
         field = new QComboBox;
         field->setObjectName(QStringLiteral("searchField"));
-        field->addItems({QStringLiteral("书名 / 作者"), QStringLiteral("仅书名"), QStringLiteral("仅作者")});
+        field->addItems({QStringLiteral("书名 / 作者"), QStringLiteral("仅书名"), QStringLiteral("仅作者"),
+                         QStringLiteral("馆藏编号")});
         field->setAccessibleName(QStringLiteral("搜索范围"));
         keyword = new QLineEdit;
         keyword->setObjectName(QStringLiteral("searchKeyword"));
@@ -112,7 +114,7 @@ public:
         table->setObjectName(QStringLiteral("bookTable"));
         model = new QStandardItemModel(table);
         model->setHorizontalHeaderLabels({QStringLiteral("编号"), QStringLiteral("书名"), QStringLiteral("作者"),
-            QStringLiteral("分类"), QStringLiteral("总册数"), QStringLiteral("可借"), QStringLiteral("借出"), QStringLiteral("状态")});
+            QStringLiteral("分类"), QStringLiteral("总册数"), QStringLiteral("可借"), QStringLiteral("占用"), QStringLiteral("状态")});
         table->setModel(model);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -145,10 +147,20 @@ public:
         toggle->setObjectName(QStringLiteral("toggleBook"));
         actions->addWidget(edit);
         actions->addWidget(toggle);
+        borrow = new QPushButton(QStringLiteral("借出"));
+        borrow->setObjectName(QStringLiteral("borrowBook"));
+        borrow->setProperty("primary", true);
+        reserve = new QPushButton(QStringLiteral("预约"));
+        reserve->setObjectName(QStringLiteral("reserveBook"));
+        actions->addWidget(borrow);
+        actions->addWidget(reserve);
+        borrow->setVisible(!admin && static_cast<bool>(circulation.borrow));
+        reserve->setVisible(!admin && static_cast<bool>(circulation.reserve));
         edit->setVisible(admin);
         toggle->setVisible(admin);
         actions->addStretch();
-        auto *tip = new QLabel(admin ? QStringLiteral("下架保留历史记录；可再次上架。") : QStringLiteral("选中图书查看详情；借还请前往借还书页面。"));
+        auto *tip = new QLabel(admin ? QStringLiteral("下架保留历史记录，可再次上架。")
+            : QStringLiteral("选择图书后可查看详情，有效预约请在「我的预约」领取。"));
         tip->setProperty("role", "muted");
         tip->setWordWrap(true);
         actions->addWidget(tip);
@@ -174,6 +186,14 @@ public:
         connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateActions(); });
         connect(details, &QPushButton::clicked, this, [this] { if (auto *book = selected()) showDetails(this, *book, admin); });
         connect(table, &QTableView::doubleClicked, this, [this] { if (auto *book = selected()) showDetails(this, *book, admin); });
+        connect(borrow, &QPushButton::clicked, this, [this]
+        {
+            performCirculation(this->circulation.borrow, QStringLiteral("借阅成功，可在「我的借阅」查看应还日。"));
+        });
+        connect(reserve, &QPushButton::clicked, this, [this]
+        {
+            performCirculation(this->circulation.reserve, QStringLiteral("预约已提交，可在「我的预约」查看进度。"));
+        });
         connect(edit, &QPushButton::clicked, this, [this] {
             const auto *book = selected();
             if (!book) return;
@@ -207,7 +227,6 @@ protected:
     void showEvent(QShowEvent *event) override
     {
         QWidget::showEvent(event);
-        // Returning from the other role or the loan module reads current inventory.
         reloadCategories();
         refresh();
     }
@@ -243,6 +262,20 @@ private:
         edit->setEnabled(book != nullptr && admin);
         toggle->setEnabled(book != nullptr && admin);
         toggle->setText(book && !book->active ? QStringLiteral("重新上架") : QStringLiteral("下架图书"));
+        borrow->setEnabled(book && book->available > 0 && static_cast<bool>(circulation.borrow));
+        reserve->setEnabled(book && book->available == 0 && static_cast<bool>(circulation.reserve));
+    }
+    void performCirculation(const std::function<QString(qint64)> &operation, const QString &success)
+    {
+        const auto *book = selected();
+        if (!book || !operation)
+        {
+            return;
+        }
+        const qint64 id = book->id;
+        const QString error = operation(id);
+        refresh(id);
+        notice->setText(error.isEmpty() ? success : error);
     }
     void reloadCategories()
     {
@@ -270,7 +303,12 @@ private:
         if (selectId == 0) if (const auto *book = selected()) selectId = book->id;
         Filter filter{keyword->text(), field->currentIndex(), category->currentData().toString(),
                       state->currentData().toInt(), availableOnly->isChecked(), category->currentIndex() == 1};
-        const auto error = service.list(filter, books);
+        auto error = circulation.synchronizeStock ? circulation.synchronizeStock() : QString{};
+        books.clear();
+        if (error.isEmpty())
+        {
+            error = service.list(filter, books);
+        }
         table->setSortingEnabled(false);
         model->removeRows(0, model->rowCount());
         qint64 available = 0, borrowed = 0;
@@ -311,6 +349,7 @@ private:
     }
     bool admin;
     Service service;
+    CatalogActions circulation;
     QVector<Book> books;
     QString categoryError;
     QLineEdit *keyword;
@@ -319,10 +358,15 @@ private:
     QTableView *table;
     QStandardItemModel *model;
     QLabel *titleCount, *availableCount, *borrowedCount, *empty, *notice;
-    QPushButton *details, *edit, *toggle;
+    QPushButton *details, *edit, *toggle, *borrow, *reserve;
     QTimer *timer;
 };
 }
 }
 
 QWidget *createCatalogPage(bool admin) { return new Catalog::Page(admin); }
+
+QWidget *createCatalogPage(bool admin, const CatalogActions &actions)
+{
+    return new Catalog::Page(admin, actions);
+}

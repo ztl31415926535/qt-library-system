@@ -2,8 +2,11 @@
 #include "accounts/login_page.h"
 #include "accounts/reader_pages.h"
 #include "database.h"
+#include "loans/circulation.h"
+#include "loans/page.h"
 #include "loans/reader_history.h"
 #include "pages.h"
+#include "services/page.h"
 
 #include <QApplication>
 #include <QDialog>
@@ -124,6 +127,23 @@ private:
             navigation->addItem(name);
             pages->addWidget(page);
         };
+        const auto database = QSqlDatabase::database();
+        CatalogActions catalogActions;
+        catalogActions.synchronizeStock = [database, session]
+        {
+            return Circulation::refreshCatalog(database, session);
+        };
+        if (session.role == Role::Reader)
+        {
+            catalogActions.borrow = [database, session](qint64 bookId)
+            {
+                return Circulation::borrowBook(database, session, bookId);
+            };
+            catalogActions.reserve = [database, session](qint64 bookId)
+            {
+                return Circulation::reserveBook(database, session, bookId);
+            };
+        }
         if (session.role == Role::Admin)
         {
             addPage(QStringLiteral("读者管理"), Accounts::createReaderManagementPage(
@@ -136,15 +156,15 @@ private:
                     layout->addWidget(createReaderLoanHistoryPage(QSqlDatabase::database(), session, readerId));
                     dialog.exec();
                 }));
-            addPage(QStringLiteral("图书管理"), createCatalogPage(true));
-            addPage(QStringLiteral("借阅记录"), createLoansPage(true));
-            addPage(QStringLiteral("逾期查询"), createServicesPage(true));
+            addPage(QStringLiteral("图书管理"), createCatalogPage(true, catalogActions));
+            addPage(QStringLiteral("借阅记录"), createLoansPage(database, session));
+            addPage(QStringLiteral("逾期查询"), createServicesPage(database, session));
         }
         else
         {
-            addPage(QStringLiteral("图书查询"), createCatalogPage(false));
-            addPage(QStringLiteral("我的借阅"), createLoansPage(false));
-            addPage(QStringLiteral("我的预约"), createServicesPage(false));
+            addPage(QStringLiteral("图书查询"), createCatalogPage(false, catalogActions));
+            addPage(QStringLiteral("我的借阅"), createLoansPage(database, session));
+            addPage(QStringLiteral("我的预约"), createServicesPage(database, session));
             addPage(QStringLiteral("个人资料"), Accounts::createReaderProfilePage(QSqlDatabase::database(), session));
         }
 
@@ -167,6 +187,10 @@ private:
                 }
                 title->setText(navigation->item(index)->text());
                 pages->setCurrentIndex(index);
+                if (auto *refresh = pages->widget(index)->findChild<QPushButton *>(QStringLiteral("circulationRefresh")))
+                {
+                    refresh->click();
+                }
             });
         setCentralWidget(workspace);
         navigation->setCurrentRow(0);

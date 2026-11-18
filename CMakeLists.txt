@@ -26,9 +26,13 @@ add_executable(qt-library-system
     src/catalog/dialogs.cpp
     src/catalog/dialogs.h
     src/loans/page.cpp
+    src/loans/page.h
+    src/loans/circulation.cpp
+    src/loans/circulation.h
     src/loans/reader_history.cpp
     src/loans/reader_history.h
     src/services/page.cpp
+    src/services/page.h
 )
 
 target_compile_features(qt-library-system PRIVATE cxx_std_17)

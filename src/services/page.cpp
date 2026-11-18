@@ -1,6 +1,328 @@
+#include "page.h"
+#include "../accounts/authentication.h"
+#include "../loans/circulation.h"
 #include "../pages.h"
 
+#include <QAbstractButton>
+#include <QDateTime>
+#include <QHeaderView>
+#include <QHBoxLayout>
+#include <QItemSelectionModel>
 #include <QLabel>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSqlDatabase>
+#include <QStandardItemModel>
+#include <QTableView>
+#include <QTimeZone>
+#include <QVBoxLayout>
+#include <QVector>
+
+namespace
+{
+const QTimeZone &chinaTimeZone()
+{
+    static const QTimeZone zone = []
+    {
+        const QTimeZone shanghai("Asia/Shanghai");
+        return shanghai.isValid() ? shanghai : QTimeZone(8 * 3600);
+    }();
+    return zone;
+}
+
+QString chinaTime(const QDateTime &timestamp)
+{
+    if (!timestamp.isValid())
+    {
+        return QStringLiteral("—");
+    }
+    return timestamp.toTimeZone(chinaTimeZone()).toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+}
+
+QLabel *plainLabel(const QString &name, const QString &text = {})
+{
+    auto *label = new QLabel(text);
+    label->setObjectName(name);
+    label->setTextFormat(Qt::PlainText);
+    label->setWordWrap(true);
+    return label;
+}
+
+QPushButton *createRefreshButton()
+{
+    auto *button = new QPushButton(QStringLiteral("刷新"));
+    button->setObjectName(QStringLiteral("circulationRefresh"));
+    return button;
+}
+
+QStandardItemModel *configureTable(QTableView *table, const QStringList &headings, int titleColumn)
+{
+    auto *model = new QStandardItemModel(table);
+    model->setHorizontalHeaderLabels(headings);
+    table->setModel(model);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setAlternatingRowColors(true);
+    table->verticalHeader()->hide();
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(titleColumn, QHeaderView::Stretch);
+    return model;
+}
+
+bool isExpired(const Circulation::ReservationRecord &reservation)
+{
+    return reservation.status == QStringLiteral("ready") && reservation.expiresAt.isValid()
+        && reservation.expiresAt <= QDateTime::currentDateTimeUtc();
+}
+
+QString reservationStatus(const Circulation::ReservationRecord &reservation)
+{
+    if (reservation.status == QStringLiteral("waiting"))
+    {
+        return QStringLiteral("排队中");
+    }
+    if (reservation.status == QStringLiteral("expired") || isExpired(reservation))
+    {
+        return QStringLiteral("已过期");
+    }
+    if (reservation.status == QStringLiteral("ready"))
+    {
+        return QStringLiteral("待取书");
+    }
+    if (reservation.status == QStringLiteral("fulfilled"))
+    {
+        return QStringLiteral("已取书");
+    }
+    if (reservation.status == QStringLiteral("cancelled"))
+    {
+        return QStringLiteral("已取消");
+    }
+    return QStringLiteral("状态未知");
+}
+
+class ReservationsPage : public QWidget
+{
+public:
+    ReservationsPage(QSqlDatabase database, const Accounts::Session &reader)
+        : db(database), session(reader)
+    {
+        setObjectName(QStringLiteral("reservationsPage"));
+        auto *layout = new QVBoxLayout(this);
+        auto *toolbar = new QHBoxLayout;
+
+        collect = new QPushButton(QStringLiteral("取书并借阅"));
+        collect->setObjectName(QStringLiteral("reservationCollect"));
+        collect->setProperty("primary", true);
+        cancel = new QPushButton(QStringLiteral("取消预约"));
+        cancel->setObjectName(QStringLiteral("reservationCancel"));
+        auto *refresh = createRefreshButton();
+        toolbar->addWidget(collect);
+        toolbar->addWidget(cancel);
+        toolbar->addStretch();
+        toolbar->addWidget(refresh);
+        layout->addLayout(toolbar);
+
+        table = new QTableView;
+        table->setObjectName(QStringLiteral("reservationsTable"));
+        table->setAccessibleName(QStringLiteral("我的预约记录"));
+        model = configureTable(table,
+            {QStringLiteral("预约编号"), QStringLiteral("图书"), QStringLiteral("状态"),
+             QStringLiteral("预约时间（北京时间）"), QStringLiteral("取书截止（北京时间）")}, 1);
+        layout->addWidget(table, 1);
+
+        status = plainLabel(QStringLiteral("reservationsStatus"));
+        layout->addWidget(status);
+        connect(refresh, &QPushButton::clicked, this, [this]
+        {
+            reload();
+        });
+        connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]
+        {
+            updateActions();
+        });
+        connect(collect, &QPushButton::clicked, this, [this]
+        {
+            collectSelected();
+        });
+        connect(cancel, &QPushButton::clicked, this, [this]
+        {
+            cancelSelected();
+        });
+        reload();
+    }
+
+private:
+    const Circulation::ReservationRecord *selected() const
+    {
+        const auto rows = table->selectionModel()->selectedRows();
+        if (rows.isEmpty() || rows.first().row() >= reservations.size())
+        {
+            return nullptr;
+        }
+        return &reservations.at(rows.first().row());
+    }
+
+    void updateActions()
+    {
+        const auto *reservation = selected();
+        const bool ready = reservation && reservation->status == QStringLiteral("ready") && !isExpired(*reservation);
+        collect->setEnabled(ready && reservation->expiresAt.isValid());
+        cancel->setEnabled(ready || (reservation && reservation->status == QStringLiteral("waiting")));
+    }
+
+    void reload(const QString &message = {})
+    {
+        const auto *selection = selected();
+        const qint64 selectedId = selection ? selection->id : 0;
+        model->removeRows(0, model->rowCount());
+        reservations.clear();
+        const QString error = Circulation::listReservations(db, session, reservations);
+        if (!error.isEmpty())
+        {
+            reservations.clear();
+            status->setText(message.isEmpty() ? error : message + QLatin1Char('\n') + error);
+            updateActions();
+            return;
+        }
+
+        int selectedRow = -1;
+        for (const auto &reservation : reservations)
+        {
+            if (reservation.id == selectedId)
+            {
+                selectedRow = model->rowCount();
+            }
+            model->appendRow({new QStandardItem(QString::number(reservation.id)),
+                              new QStandardItem(reservation.title),
+                              new QStandardItem(reservationStatus(reservation)),
+                              new QStandardItem(chinaTime(reservation.requestedAt)),
+                              new QStandardItem(chinaTime(reservation.expiresAt))});
+        }
+        if (selectedRow >= 0)
+        {
+            table->selectRow(selectedRow);
+        }
+        if (!message.isEmpty())
+        {
+            status->setText(message);
+        }
+        else if (reservations.isEmpty())
+        {
+            status->setText(QStringLiteral("暂无预约。可在图书查询中预约当前不可借的图书。"));
+        }
+        else
+        {
+            status->setText(QStringLiteral("共 %1 条预约。状态为待取书时，请在截止前取书。")
+                                .arg(reservations.size()));
+        }
+        updateActions();
+    }
+
+    void collectSelected()
+    {
+        const auto *reservation = selected();
+        if (!reservation || reservation->status != QStringLiteral("ready") || !reservation->expiresAt.isValid()
+            || isExpired(*reservation))
+        {
+            reload();
+            return;
+        }
+        const QString error = Circulation::borrowBook(db, session, reservation->bookId, reservation->id);
+        reload(error.isEmpty() ? QStringLiteral("取书成功，可在我的借阅查看应还日。") : error);
+    }
+
+    void cancelSelected()
+    {
+        const auto *reservation = selected();
+        if (!reservation || (reservation->status != QStringLiteral("waiting") && reservation->status != QStringLiteral("ready"))
+            || isExpired(*reservation))
+        {
+            reload();
+            return;
+        }
+        const qint64 reservationId = reservation->id;
+        QMessageBox confirmation(QMessageBox::Question, QStringLiteral("取消预约"),
+            QStringLiteral("取消《%1》的预约后，将不再为你排队或保留图书。").arg(reservation->title),
+            QMessageBox::Yes | QMessageBox::No, this);
+        confirmation.setTextFormat(Qt::PlainText);
+        confirmation.button(QMessageBox::Yes)->setText(QStringLiteral("确认取消预约"));
+        confirmation.button(QMessageBox::No)->setText(QStringLiteral("返回"));
+        confirmation.setDefaultButton(QMessageBox::No);
+        if (confirmation.exec() == QMessageBox::Yes)
+        {
+            const QString error = Circulation::cancelReservation(db, session, reservationId);
+            reload(error.isEmpty() ? QStringLiteral("已取消预约。") : error);
+        }
+    }
+
+    QSqlDatabase db;
+    Accounts::Session session;
+    QVector<Circulation::ReservationRecord> reservations;
+    QTableView *table;
+    QStandardItemModel *model;
+    QLabel *status;
+    QPushButton *collect;
+    QPushButton *cancel;
+};
+
+QWidget *createOverduePage(QSqlDatabase database, const Accounts::Session &session)
+{
+    auto *page = new QWidget;
+    page->setObjectName(QStringLiteral("overduePage"));
+    auto *layout = new QVBoxLayout(page);
+    auto *toolbar = new QHBoxLayout;
+    auto *refresh = createRefreshButton();
+    toolbar->addStretch();
+    toolbar->addWidget(refresh);
+    layout->addLayout(toolbar);
+
+    auto *table = new QTableView;
+    table->setObjectName(QStringLiteral("overdueTable"));
+    table->setAccessibleName(QStringLiteral("逾期借阅记录"));
+    auto *model = configureTable(table,
+        {QStringLiteral("借阅编号"), QStringLiteral("图书"), QStringLiteral("读者"), QStringLiteral("借书证号"),
+         QStringLiteral("应还日"), QStringLiteral("逾期天数")}, 1);
+    layout->addWidget(table, 1);
+    auto *status = plainLabel(QStringLiteral("overdueStatus"));
+    layout->addWidget(status);
+
+    const auto reload = [database, session, model, status]
+    {
+        model->removeRows(0, model->rowCount());
+        QVector<Circulation::LoanRecord> loans;
+        const QString error = Circulation::listLoans(database, session, loans, true);
+        if (!error.isEmpty())
+        {
+            status->setText(error);
+            return;
+        }
+
+        const QDate today = Circulation::businessDate();
+        for (const auto &loan : loans)
+        {
+            model->appendRow({new QStandardItem(QString::number(loan.id)), new QStandardItem(loan.title),
+                              new QStandardItem(loan.readerName), new QStandardItem(loan.cardNumber),
+                              new QStandardItem(loan.dueDate.toString(Qt::ISODate)),
+                              new QStandardItem(QString::number(loan.dueDate.daysTo(today)))});
+        }
+        status->setText(loans.isEmpty() ? QStringLiteral("暂无逾期未还记录。")
+                                        : QStringLiteral("共 %1 条逾期未还记录").arg(loans.size()));
+    };
+    QObject::connect(refresh, &QPushButton::clicked, page, reload);
+    reload();
+    return page;
+}
+}
+
+QWidget *createServicesPage(QSqlDatabase database, const Accounts::Session &session)
+{
+    if (session.role == Accounts::Role::Admin)
+    {
+        return createOverduePage(database, session);
+    }
+    return new ReservationsPage(database, session);
+}
 
 QWidget *createServicesPage(bool admin)
 {

@@ -54,6 +54,12 @@ CREATE TABLE IF NOT EXISTS reservations (
     INDEX idx_reservations_book_queue (book_id, status, requested_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+CREATE TABLE IF NOT EXISTS loan_renewals (
+    loan_id BIGINT NOT NULL PRIMARY KEY,
+    renewed_at DATETIME(3) NOT NULL,
+    FOREIGN KEY (loan_id) REFERENCES loans(id)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS catalog_categories (
     name VARCHAR(80) NOT NULL PRIMARY KEY
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci;

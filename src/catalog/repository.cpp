@@ -153,6 +153,8 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
     {
         sql += QStringLiteral(" AND ") + exactMatch(db, QStringLiteral("category"), QStringLiteral(":category"));
     }
+    bool validNumber = false;
+    const qint64 bookId = keyword.toLongLong(&validNumber);
     if (!keyword.isEmpty())
     {
         if (filter.field == 1)
@@ -162,6 +164,10 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
         else if (filter.field == 2)
         {
             sql += QStringLiteral(" AND author LIKE :authorKeyword ESCAPE '!'");
+        }
+        else if (filter.field == 3)
+        {
+            sql += validNumber && bookId > 0 ? QStringLiteral(" AND id = :bookId") : QStringLiteral(" AND 1 = 0");
         }
         else
         {
@@ -182,7 +188,14 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
     {
         query.bindValue(QStringLiteral(":category"), filter.category);
     }
-    if (!keyword.isEmpty())
+    if (!keyword.isEmpty() && filter.field == 3)
+    {
+        if (validNumber && bookId > 0)
+        {
+            query.bindValue(QStringLiteral(":bookId"), bookId);
+        }
+    }
+    else if (!keyword.isEmpty())
     {
         const QString pattern = literalLike(keyword);
         if (filter.field != 2)
@@ -285,6 +298,38 @@ QString Repository::update(const Book &before, const Book &after) const
         if (const auto error = lockCategory(db, after.category, conflict); !error.isEmpty())
         {
             return error;
+        }
+    }
+
+    if (before.active && !after.active && !isSqlite(db))
+    {
+        QSqlQuery guard(db);
+        if (!guard.prepare(QStringLiteral("SELECT id FROM books WHERE id = ? FOR UPDATE")))
+        {
+            return failed(guard);
+        }
+        guard.addBindValue(before.id);
+        if (!guard.exec() || !guard.next())
+        {
+            return guard.lastError().isValid() ? failed(guard) : conflict;
+        }
+        guard.finish();
+        if (!guard.prepare(QStringLiteral(
+                "SELECT EXISTS(SELECT 1 FROM loans WHERE book_id = ? AND returned_at IS NULL) OR "
+                "EXISTS(SELECT 1 FROM reservations WHERE book_id = ? "
+                "AND (status = 'waiting' OR (status = 'ready' AND expires_at > UTC_TIMESTAMP(3))))")))
+        {
+            return failed(guard);
+        }
+        guard.addBindValue(before.id);
+        guard.addBindValue(before.id);
+        if (!guard.exec() || !guard.next())
+        {
+            return failed(guard);
+        }
+        if (guard.value(0).toBool())
+        {
+            return QStringLiteral("仍有未归还借阅或有效预约，暂不能下架。");
         }
     }
 
