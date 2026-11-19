@@ -1,21 +1,29 @@
 cmake_minimum_required(VERSION 3.16)
 project(QtLibrarySystem LANGUAGES CXX)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Sql)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Network)
 
 add_executable(qt-library-system
     src/main.cpp
     src/database.cpp
     src/database.h
     src/pages.h
+    src/accounts/authentication.cpp
+    src/accounts/authentication.h
+    src/accounts/login_page.cpp
+    src/accounts/login_page.h
     src/accounts/page.cpp
+    src/accounts/reader_pages.cpp
+    src/accounts/reader_pages.h
+    src/accounts/readers.cpp
+    src/accounts/readers.h
     src/catalog/page.cpp
     src/loans/page.cpp
     src/services/page.cpp
 )
 
 target_compile_features(qt-library-system PRIVATE cxx_std_17)
-target_link_libraries(qt-library-system PRIVATE Qt6::Widgets Qt6::Sql)
+target_link_libraries(qt-library-system PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network)
 
 if(MSVC)
     target_compile_options(qt-library-system PRIVATE /utf-8)
@@ -25,3 +33,33 @@ qt_add_resources(qt-library-system library_schema
     PREFIX "/"
     FILES database/schema.sql
 )
+
+qt_add_resources(qt-library-system library_styles
+    PREFIX "/"
+    FILES src/workspace.qss
+)
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+
+    add_executable(accounts-tests
+        tests/accounts_tests.cpp
+        src/database.cpp
+        src/accounts/authentication.cpp
+        src/accounts/readers.cpp
+    )
+    target_compile_features(accounts-tests PRIVATE cxx_std_17)
+    target_link_libraries(accounts-tests PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network Qt6::Test)
+    set_target_properties(accounts-tests PROPERTIES AUTOMOC ON)
+    target_include_directories(accounts-tests PRIVATE src)
+    if(MSVC)
+        target_compile_options(accounts-tests PRIVATE /utf-8)
+    endif()
+    qt_add_resources(accounts-tests test_schema
+        PREFIX "/"
+        FILES database/schema.sql
+    )
+    add_test(NAME accounts COMMAND accounts-tests -platform offscreen -o accounts-test-results.txt,txt)
+    set_tests_properties(accounts PROPERTIES TIMEOUT 120)
+endif()

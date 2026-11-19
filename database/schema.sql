@@ -7,6 +7,22 @@ CREATE TABLE IF NOT EXISTS users (
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
 );
 
+CREATE TABLE IF NOT EXISTS readers (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL UNIQUE REFERENCES users(id),
+    card_no TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    contact TEXT NOT NULL DEFAULT ''
+);
+
+-- Existing reader accounts get a profile with the same numeric id, so any
+-- historical loans.reader_id values keep pointing at the same reader.
+INSERT OR IGNORE INTO readers (id, user_id, card_no, full_name, contact)
+SELECT u.id, u.id, 'R' || printf('%06d', u.id), u.display_name, ''
+FROM users u
+WHERE u.role = 'reader'
+  AND NOT EXISTS (SELECT 1 FROM readers r WHERE r.user_id = u.id);
+
 CREATE TABLE IF NOT EXISTS books (
     id INTEGER PRIMARY KEY,
     title TEXT NOT NULL,
@@ -19,9 +35,29 @@ CREATE TABLE IF NOT EXISTS books (
 
 CREATE TABLE IF NOT EXISTS loans (
     id INTEGER PRIMARY KEY,
-    reader_id INTEGER NOT NULL REFERENCES users(id),
+    reader_id INTEGER NOT NULL REFERENCES readers(id),
     book_id INTEGER NOT NULL REFERENCES books(id),
     borrowed_at TEXT NOT NULL,
     due_at TEXT NOT NULL,
     returned_at TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_loans_reader_returned ON loans (reader_id, returned_at);
+CREATE INDEX IF NOT EXISTS idx_loans_book_returned ON loans (book_id, returned_at);
+
+-- Course-demo accounts. Passwords use pbkdf2-sha256 with 600000 iterations.
+-- Change them before any real deployment.
+INSERT OR IGNORE INTO users (username, display_name, password_hash, role, is_active)
+VALUES ('admin', '管理员',
+        'pbkdf2-sha256$600000$hAA3a8zCvff9q4RBCwKj0w==$ZsO+pY+GNIUDC5dhAQINAG0sdtVrEx3RPmtUTtm4g8w=',
+        'admin', 1);
+
+INSERT OR IGNORE INTO users (username, display_name, password_hash, role, is_active)
+VALUES ('123456', '示例读者',
+        'pbkdf2-sha256$600000$JeP4zJwRGqGyQnYtMtAU3A==$i3cB3kn3NoxXpFrHDshPoOBp8hZ+lxMITXcV/tloMgo=',
+        'reader', 1);
+
+INSERT OR IGNORE INTO readers (user_id, card_no, full_name, contact)
+SELECT u.id, '0001', u.display_name, ''
+FROM users u
+WHERE u.username = '123456' AND u.role = 'reader';
