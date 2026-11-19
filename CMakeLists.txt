@@ -11,6 +11,10 @@ add_executable(qt-library-system
     src/accounts/page.cpp
     src/catalog/page.cpp
     src/loans/page.cpp
+    src/loans/loans.h
+    src/loans/operations.cpp
+    src/loans/practice.cpp
+    src/loans/admin.cpp
     src/services/page.cpp
 )
 
