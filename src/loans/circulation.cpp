@@ -4,7 +4,7 @@
 
 #include <QSqlDatabase>
 #include <QSqlError>
-#include <QSqlQuery>
+#include "../sqlcompat.h"
 #include <QTimeZone>
 #include <QVariant>
 
@@ -23,7 +23,7 @@ class Transaction
 {
 public:
     explicit Transaction(QSqlDatabase &database)
-        : connection(database), active(connection.transaction())
+        : connection(database), active(beginWrite(connection))
     {
     }
 
@@ -65,7 +65,7 @@ struct BookState
     bool active = false;
 };
 
-bool execute(QSqlQuery &query, const QString &sql, const QVariantList &values = {})
+bool execute(DatabaseQuery &query, const QString &sql, const QVariantList &values = {})
 {
     query.finish();
     if (!query.prepare(sql))
@@ -90,7 +90,7 @@ QString validateReader(QSqlDatabase database, const Session &session)
 
 QString lockReader(QSqlDatabase database, const Session &session)
 {
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, QStringLiteral("SELECT user_id FROM readers WHERE id = ? FOR UPDATE"), {*session.readerId}))
     {
         return databaseError;
@@ -104,7 +104,7 @@ QString lockReader(QSqlDatabase database, const Session &session)
 
 QString lockBook(QSqlDatabase database, BookState &book)
 {
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, QStringLiteral("SELECT total_copies, is_active FROM books WHERE id = ? FOR UPDATE"), {book.id}))
     {
         return databaseError;
@@ -120,7 +120,7 @@ QString lockBook(QSqlDatabase database, BookState &book)
 
 QString reconcileStock(QSqlDatabase database, BookState &book)
 {
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, QStringLiteral("UPDATE reservations SET status = 'expired' WHERE book_id = ? "
                                      "AND status = 'ready' AND expires_at <= UTC_TIMESTAMP(3)"), {book.id})
         || !execute(query, QStringLiteral(
@@ -164,7 +164,7 @@ enum class RecordKind
 
 QString lookupBook(QSqlDatabase database, const Session &session, qint64 id, RecordKind kind, BookState &book)
 {
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     const QString sql = kind == RecordKind::Loan
         ? QStringLiteral("SELECT book_id FROM loans WHERE id = ? AND reader_id = ? AND returned_at IS NULL")
         : QStringLiteral("SELECT book_id FROM reservations WHERE id = ? AND reader_id = ?");
@@ -180,7 +180,7 @@ QString lookupBook(QSqlDatabase database, const Session &session, qint64 id, Rec
     return {};
 }
 
-QDateTime utcTime(QSqlQuery &query, int column)
+QDateTime utcTime(DatabaseQuery &query, int column)
 {
     if (query.isNull(column))
     {
@@ -192,7 +192,7 @@ QDateTime utcTime(QSqlQuery &query, int column)
 
 bool countOpenLoans(QSqlDatabase database, qint64 readerId, qint64 bookId, int &total, int &sameBook)
 {
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, QStringLiteral("SELECT COUNT(*), COALESCE(SUM(book_id = ?), 0) FROM loans "
                                      "WHERE reader_id = ? AND returned_at IS NULL"), {bookId, readerId})
         || !query.next())
@@ -216,7 +216,7 @@ QString refreshCatalog(QSqlDatabase database, const Session &session)
     {
         return error;
     }
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!query.exec(QStringLiteral(
             "SELECT DISTINCT r.book_id FROM reservations r JOIN books b ON b.id = r.book_id "
             "WHERE (r.status = 'ready' AND r.expires_at <= UTC_TIMESTAMP(3)) "
@@ -281,7 +281,7 @@ QString listLoans(QSqlDatabase database, const Session &session, QVector<LoanRec
         parameters.append(businessDate());
     }
     sql += QStringLiteral(" ORDER BY l.returned_at IS NOT NULL, l.due_at, l.id DESC");
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, sql, parameters))
     {
         return databaseError;
@@ -311,7 +311,7 @@ QString listReservations(QSqlDatabase database, const Session &session, QVector<
     {
         return error;
     }
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, QStringLiteral(
             "SELECT r.id, r.book_id, b.title, r.status, r.requested_at, r.expires_at "
             "FROM reservations r JOIN books b ON b.id = r.book_id WHERE r.reader_id = ? "
@@ -378,7 +378,7 @@ QString borrowBook(QSqlDatabase database, const Session &session, qint64 bookId,
         return QStringLiteral("当前最多可同时借 5 册，请先归还一册。");
     }
 
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, QStringLiteral("SELECT id FROM reservations WHERE book_id = ? AND reader_id = ? "
                                      "AND status = 'ready' AND expires_at > UTC_TIMESTAMP(3) "
                                      "ORDER BY requested_at, id LIMIT 1"), {bookId, reader}))
@@ -443,7 +443,7 @@ QString returnLoan(QSqlDatabase database, const Session &session, qint64 loanId)
     {
         return error;
     }
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, QStringLiteral("UPDATE loans SET returned_at = UTC_TIMESTAMP(3) "
                                      "WHERE id = ? AND reader_id = ? AND returned_at IS NULL"), {loanId, *session.readerId}))
     {
@@ -491,7 +491,7 @@ QString renewLoan(QSqlDatabase database, const Session &session, qint64 loanId)
     }
 
     const qint64 reader = *session.readerId;
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, QStringLiteral(
             "SELECT l.due_at, n.loan_id IS NOT NULL, EXISTS(SELECT 1 FROM reservations "
             "WHERE book_id = ? AND reader_id <> ? AND status IN ('waiting', 'ready')) "
@@ -553,7 +553,7 @@ QString reserveBook(QSqlDatabase database, const Session &session, qint64 bookId
     }
 
     const qint64 reader = *session.readerId;
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, QStringLiteral("SELECT EXISTS(SELECT 1 FROM loans WHERE book_id = ? "
                                      "AND reader_id = ? AND returned_at IS NULL), EXISTS(SELECT 1 FROM reservations "
                                      "WHERE book_id = ? AND reader_id = ? AND status IN ('waiting', 'ready'))"),
@@ -603,7 +603,7 @@ QString cancelReservation(QSqlDatabase database, const Session &session, qint64 
     {
         return error;
     }
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!execute(query, QStringLiteral("UPDATE reservations SET status = 'cancelled' WHERE id = ? AND reader_id = ? "
                                      "AND (status = 'waiting' OR (status = 'ready' AND expires_at > UTC_TIMESTAMP(3)))"),
                  {reservationId, *session.readerId}))

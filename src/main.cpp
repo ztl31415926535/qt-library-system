@@ -22,6 +22,7 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QTimer>
 
 namespace
 {
@@ -35,7 +36,7 @@ public:
     {
         setWindowTitle(QStringLiteral("图书管理系统"));
         setMinimumSize(820, 500);
-        resize(1080, 656);
+        resize(1200, 780);
         showLogin();
     }
 
@@ -44,16 +45,12 @@ private:
     {
         if (message.isEmpty() && !qEnvironmentVariableIsSet("QT_LIBRARY_CONFIG"))
         {
-            message = QStringLiteral("请按 README 配置 MySQL 连接后登录。");
+            message = QStringLiteral("本地完整模式：管理员 admin / admin；读者 123456 / 123456。");
         }
         auto *loginPage = Accounts::createLoginPage(
             message,
             [](const QString &username, const QString &password)
             {
-                if (!qEnvironmentVariableIsSet("QT_LIBRARY_CONFIG"))
-                {
-                    return Accounts::LoginResult{{}, QStringLiteral("请按 README 配置 MySQL 连接后登录。")};
-                }
                 if (!QSqlDatabase::contains())
                 {
                     const QString error = initializeDatabase();
@@ -66,7 +63,7 @@ private:
             },
             [this](const Session &session)
             {
-                showWorkspace(session);
+                QTimer::singleShot(0, this, [this, session] { showWorkspace(session); });
             });
         loginPage->setProperty("canvas", true);
         setCentralWidget(loginPage);
@@ -125,6 +122,7 @@ private:
         const auto addPage = [=](const QString &name, QWidget *page)
         {
             navigation->addItem(name);
+            navigation->item(navigation->count()-1)->setSizeHint(QSize(150, 46));
             pages->addWidget(page);
         };
         const auto database = QSqlDatabase::database();
@@ -170,7 +168,7 @@ private:
 
         connect(logout, &QPushButton::clicked, this, [this]
         {
-            showLogin();
+            QTimer::singleShot(0, this, [this] { showLogin(); });
         });
         connect(navigation, &QListWidget::currentRowChanged, workspace,
             [this, session, navigation, pages, title](int index)
@@ -182,7 +180,7 @@ private:
                 const QString error = Accounts::validateSession(QSqlDatabase::database(), session);
                 if (!error.isEmpty())
                 {
-                    showLogin(error);
+                    QTimer::singleShot(0, this, [this, error] { showLogin(error); });
                     return;
                 }
                 title->setText(navigation->item(index)->text());

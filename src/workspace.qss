@@ -99,3 +99,21 @@ QPushButton:disabled {
     background: #E9EEF2;
     border-color: #D8E0E6;
 }
+
+QTableView {
+    background: #FFFFFF;
+    alternate-background-color: #F4F7FC;
+    color: #24354D;
+    border: 1px solid #D8E0E6;
+    selection-background-color: #D9E9FF;
+    selection-color: #123E72;
+    gridline-color: #E5EBF1;
+}
+QTableView::item { padding: 0 6px; }
+QHeaderView::section {
+    background: #EAF0F8;
+    color: #39526E;
+    padding: 8px;
+    border: none;
+    border-bottom: 1px solid #D8E0E6;
+}

@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include "database.h"
 
 #include <QDir>
@@ -148,7 +149,7 @@ QString initializeDatabase()
 
     const QString error = qEnvironmentVariableIsSet("QT_LIBRARY_CONFIG")
         ? openMysql(qEnvironmentVariable("QT_LIBRARY_CONFIG"))
-        : openSqlitePreview();
+        : QCoreApplication::arguments().contains("--preview") ? openSqlitePreview() : initializeLocalDatabase();
     if (!error.isEmpty() && QSqlDatabase::contains())
     {
         QSqlDatabase::removeDatabase(QSqlDatabase::defaultConnection);

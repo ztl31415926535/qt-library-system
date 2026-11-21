@@ -26,7 +26,7 @@ private:
         {
             return false;
         }
-        const QString error = initializeDatabaseSchema(database);
+        const QString error = initializeLocalSchema(database);
         if (!error.isEmpty())
         {
             qWarning() << error;
@@ -227,7 +227,7 @@ private slots:
 
     void schemaIsIdempotentAndKeepsSeedAccounts()
     {
-        const QString error = initializeDatabaseSchema(database);
+        const QString error = initializeLocalSchema(database);
         QVERIFY2(error.isEmpty(), qPrintable(error));
 
         QSqlQuery query(database);
@@ -281,7 +281,7 @@ private slots:
                 "INSERT INTO loans (reader_id, book_id, borrowed_at, due_at) "
                 "VALUES (2, 1, '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z')")));
 
-            const QString error = initializeDatabaseSchema(legacy);
+            const QString error = initializeLocalSchema(legacy);
             QVERIFY2(error.isEmpty(), qPrintable(error));
 
             QSqlQuery check(legacy);

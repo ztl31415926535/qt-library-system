@@ -10,6 +10,7 @@ target_include_directories(catalog-core PUBLIC src/catalog)
 
 add_executable(qt-library-system
     src/main.cpp
+    src/localdatabase.cpp
     src/database.cpp
     src/database.h
     src/pages.h
@@ -45,7 +46,7 @@ endif()
 
 qt_add_resources(qt-library-system library_schema
     PREFIX "/"
-    FILES database/schema.sql
+    FILES database/schema.sql database/local/schema.sql
 )
 
 qt_add_resources(qt-library-system library_styles
@@ -56,7 +57,7 @@ qt_add_resources(qt-library-system library_styles
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    add_executable(catalog-tests tests/catalog_tests.cpp src/database.cpp src/catalog/page.cpp src/catalog/dialogs.cpp)
+    add_executable(catalog-tests tests/catalog_tests.cpp src/database.cpp src/localdatabase.cpp src/catalog/page.cpp src/catalog/dialogs.cpp)
     set_target_properties(catalog-tests PROPERTIES AUTOMOC ON)
     target_link_libraries(catalog-tests PRIVATE catalog-core Qt6::Widgets Qt6::Test)
     target_include_directories(catalog-tests PRIVATE src)
@@ -66,4 +67,31 @@ if(BUILD_TESTING)
     qt_add_resources(catalog-tests test_schema PREFIX "/" FILES database/schema.sql)
     add_test(NAME catalog COMMAND catalog-tests -platform offscreen -o catalog-test-results.txt,txt)
     set_tests_properties(catalog PROPERTIES TIMEOUT 60)
+endif()
+
+if(BUILD_TESTING)
+    foreach(suite accounts integration)
+        add_executable(${suite}-tests tests/${suite}_tests.cpp src/localdatabase.cpp src/accounts/authentication.cpp src/accounts/readers.cpp src/loans/circulation.cpp)
+        target_compile_features(${suite}-tests PRIVATE cxx_std_17)
+        target_include_directories(${suite}-tests PRIVATE src)
+        target_link_libraries(${suite}-tests PRIVATE catalog-core Qt6::Widgets Qt6::Network Qt6::Test)
+        set_target_properties(${suite}-tests PROPERTIES AUTOMOC ON)
+        if(MSVC)
+            target_compile_options(${suite}-tests PRIVATE /utf-8)
+        endif()
+        qt_add_resources(${suite}-tests ${suite}_schema PREFIX "/" FILES database/local/schema.sql)
+        add_test(NAME ${suite} COMMAND ${suite}-tests -platform offscreen -o ${suite}-test-results.txt,txt)
+        set_tests_properties(${suite} PROPERTIES TIMEOUT 120)
+    endforeach()
+    get_target_property(workspace_sources qt-library-system SOURCES)
+    list(REMOVE_ITEM workspace_sources src/main.cpp)
+    add_executable(workspace-tests tests/workspace_tests.cpp ${workspace_sources})
+    target_include_directories(workspace-tests PRIVATE src)
+    target_link_libraries(workspace-tests PRIVATE catalog-core Qt6::Widgets Qt6::Network Qt6::Test)
+    set_target_properties(workspace-tests PROPERTIES AUTOMOC ON)
+    if(MSVC)
+        target_compile_options(workspace-tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME workspace COMMAND workspace-tests -platform offscreen -o workspace-test-results.txt,txt)
+    set_tests_properties(workspace PROPERTIES TIMEOUT 60)
 endif()

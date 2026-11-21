@@ -1,14 +1,14 @@
 #include "catalog.h"
 
 #include <QSqlError>
-#include <QSqlQuery>
+#include "../sqlcompat.h"
 #include <QVariant>
 
 namespace Catalog
 {
 namespace
 {
-QString failed(const QSqlQuery &query)
+QString failed(const DatabaseQuery &query)
 {
     return QStringLiteral("数据库操作失败：%1").arg(query.lastError().text());
 }
@@ -32,7 +32,7 @@ bool duplicateCategory(const QSqlDatabase &database, const QSqlError &error)
 class Transaction
 {
 public:
-    explicit Transaction(QSqlDatabase database) : db(database), started(db.transaction())
+    explicit Transaction(QSqlDatabase database) : db(database), started(beginWrite(db))
     {
     }
 
@@ -87,7 +87,7 @@ QString lockCategory(const QSqlDatabase &database, const QString &name, const QS
     {
         return missingMessage;
     }
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     QString sql = QStringLiteral("SELECT 1 FROM catalog_categories WHERE name=:candidate AND ")
         + exactMatch(database, QStringLiteral("name"), QStringLiteral(":exact"));
     if (!isSqlite(database))
@@ -111,7 +111,7 @@ QString lockCategory(const QSqlDatabase &database, const QString &name, const QS
     return {};
 }
 
-void bindBook(QSqlQuery &query, const Book &book)
+void bindBook(DatabaseQuery &query, const Book &book)
 {
     query.bindValue(QStringLiteral(":title"), book.title);
     query.bindValue(QStringLiteral(":author"), book.author);
@@ -175,7 +175,7 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
         }
     }
     sql += QStringLiteral(" ORDER BY id DESC");
-    QSqlQuery query(db);
+    DatabaseQuery query(db);
     if (!query.prepare(sql))
     {
         return failed(query);
@@ -227,7 +227,7 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
 QString Repository::categories(QStringList &names) const
 {
     names.clear();
-    QSqlQuery query(db);
+    DatabaseQuery query(db);
     if (!query.exec(QStringLiteral("SELECT name FROM catalog_categories ORDER BY name")))
     {
         return failed(query);
@@ -259,7 +259,7 @@ QString Repository::insert(const Book &book, qint64 &id) const
             return error;
         }
     }
-    QSqlQuery query(db);
+    DatabaseQuery query(db);
     if (!query.prepare(QStringLiteral("INSERT INTO books(title,author,category,total_copies,available_copies,is_active) "
                                       "VALUES(:title,:author,:category,:total,:available,:active)")))
     {
@@ -301,9 +301,9 @@ QString Repository::update(const Book &before, const Book &after) const
         }
     }
 
-    if (before.active && !after.active && !isSqlite(db))
+    if (before.active && !after.active && (!isSqlite(db) || db.tables().contains("reservations")))
     {
-        QSqlQuery guard(db);
+        DatabaseQuery guard(db);
         if (!guard.prepare(QStringLiteral("SELECT id FROM books WHERE id = ? FOR UPDATE")))
         {
             return failed(guard);
@@ -348,7 +348,7 @@ QString Repository::update(const Book &before, const Book &after) const
     {
         sql += QStringLiteral(" FOR UPDATE");
     }
-    QSqlQuery query(db);
+    DatabaseQuery query(db);
     if (!query.prepare(sql))
     {
         return failed(query);
@@ -378,7 +378,7 @@ QString Repository::update(const Book &before, const Book &after) const
 
 QString Repository::addCategory(const QString &name) const
 {
-    QSqlQuery query(db);
+    DatabaseQuery query(db);
     if (!query.prepare(QStringLiteral("INSERT INTO catalog_categories(name) VALUES(:name)")))
     {
         return failed(query);
@@ -409,7 +409,7 @@ QString Repository::renameCategory(const QString &before, const QString &after) 
         return transaction.commit();
     }
 
-    QSqlQuery query(db);
+    DatabaseQuery query(db);
     if (!query.prepare(QStringLiteral("UPDATE catalog_categories SET name=:after WHERE name=:before")))
     {
         return failed(query);
@@ -453,7 +453,7 @@ QString Repository::deleteCategory(const QString &name) const
     {
         return error;
     }
-    QSqlQuery query(db);
+    DatabaseQuery query(db);
     if (!query.prepare(QStringLiteral("DELETE FROM catalog_categories WHERE name=:name "
                                       "AND NOT EXISTS(SELECT 1 FROM books WHERE ")
                        + exactMatch(db, QStringLiteral("category"), QStringLiteral(":bookCategory")) + QLatin1Char(')')))

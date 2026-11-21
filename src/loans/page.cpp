@@ -18,6 +18,7 @@
 #include <QTimeZone>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QComboBox>
 
 #include <algorithm>
 
@@ -102,9 +103,27 @@ public:
             tools->addStretch();
         }
         auto *refresh = new QPushButton(QStringLiteral("刷新记录"));
+        stateFilter = new QComboBox;
+        stateFilter->addItems({QStringLiteral("全部记录"),QStringLiteral("未归还"),QStringLiteral("已归还"),QStringLiteral("已逾期")});
+        tools->addWidget(stateFilter);
+        connect(stateFilter,&QComboBox::currentIndexChanged,this,[this]{render();});
         refresh->setObjectName(QStringLiteral("circulationRefresh"));
         tools->addWidget(refresh);
         layout->addLayout(tools);
+        summary = new QLabel;
+        summary->setWordWrap(true);
+        layout->addWidget(summary);
+        auto *locate = new QPushButton(QStringLiteral("定位到期记录"));
+        tools->addWidget(locate);
+        connect(locate,&QPushButton::clicked,this,[this]{
+            for(int row=0;row<model->rowCount();++row) {
+                const auto state=model->index(row,StatusColumn).data().toString();
+                if(state==QStringLiteral("已逾期") || state==QStringLiteral("今天到期") || state==QStringLiteral("即将到期")) {
+                    table->selectRow(row);table->scrollTo(model->index(row,0));return;
+                }
+            }
+            status->setText(QStringLiteral("当前筛选结果中没有即将到期或逾期记录。"));
+        });
 
         table = new QTableView;
         table->setObjectName(QStringLiteral("loanTable"));
@@ -175,6 +194,8 @@ public:
     }
 
 private:
+    QComboBox *stateFilter;
+    QLabel *summary;
     qint64 selectedLoanId() const
     {
         const auto rows = table->selectionModel()->selectedRows(IdColumn);
@@ -209,10 +230,18 @@ private:
         const QDate today = Circulation::businessDate();
         const QString search = keyword ? keyword->text().trimmed() : QString();
         model->removeRows(0, model->rowCount());
+        int open=0, due=0;
+        for(const auto &loan:records) if(!loan.returnedAt.isValid()) {++open;if(loan.dueDate<=today.addDays(3))++due;}
+        summary->setText(session.role==Accounts::Role::Reader
+            ? QStringLiteral("已借 %1 册 · 还可借 %2 册 · 借期 30 天 · 3 天内到期或逾期 %3 册").arg(open).arg(qMax(0,5-open)).arg(due)
+            : QStringLiteral("未归还 %1 册 · 3 天内到期或逾期 %2 册").arg(open).arg(due));
         for (const auto &loan : records)
         {
+            const int filter=stateFilter->currentIndex();
+            if((filter==1 && loan.returnedAt.isValid()) || (filter==2 && !loan.returnedAt.isValid())
+                || (filter==3 && (loan.returnedAt.isValid() || loan.dueDate>=today))) continue;
             if (!search.isEmpty() && !loan.readerName.contains(search, Qt::CaseInsensitive)
-                && !loan.cardNumber.contains(search, Qt::CaseInsensitive))
+                && !loan.cardNumber.contains(search, Qt::CaseInsensitive) && !loan.title.contains(search, Qt::CaseInsensitive))
             {
                 continue;
             }

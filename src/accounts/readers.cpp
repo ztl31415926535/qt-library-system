@@ -3,7 +3,7 @@
 
 #include <QSqlDatabase>
 #include <QSqlError>
-#include <QSqlQuery>
+#include "../sqlcompat.h"
 #include <QStringList>
 #include <QVariant>
 
@@ -19,7 +19,7 @@ class Transaction
 {
 public:
     explicit Transaction(QSqlDatabase &connection)
-        : database(connection), active(database.transaction())
+        : database(connection), active(beginWrite(database))
     {
     }
 
@@ -62,7 +62,7 @@ QString requireAdministrator(QSqlDatabase database, const Session &session)
     return validateSession(database, session);
 }
 
-ReaderRecord readReader(const QSqlQuery &query)
+ReaderRecord readReader(const DatabaseQuery &query)
 {
     return {query.value(0).toLongLong(), query.value(1).toString(), query.value(2).toString(),
             query.value(3).toString(), query.value(4).toString(), query.value(5).toBool()};
@@ -97,6 +97,7 @@ QString validateProfile(const QString &fullName, const QString &contact)
 
 bool duplicateEntry(const QSqlError &error)
 {
+    if (error.nativeErrorCode() == "19" || error.nativeErrorCode() == "2067" || error.nativeErrorCode() == "1555") return true;
     return error.nativeErrorCode().split(QLatin1Char(';')).contains(QStringLiteral("1062"));
 }
 }
@@ -119,7 +120,7 @@ QString listReaders(QSqlDatabase database, const Session &session, const QString
     }
     sql += QStringLiteral(" ORDER BY r.id DESC");
     const QString failure = QStringLiteral("无法查询读者列表，请检查数据库连接后重试。");
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!query.prepare(sql))
     {
         return failure;
@@ -160,7 +161,7 @@ QString readMyProfile(QSqlDatabase database, const Session &session, ReaderRecor
     }
 
     const QString failure = QStringLiteral("无法读取个人资料，请检查数据库连接后重试。");
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!query.prepare(readerSelection + QStringLiteral(" AND u.id = ? AND r.id = ? AND u.is_active = 1")))
     {
         return failure;
@@ -219,7 +220,7 @@ QString createReader(QSqlDatabase database, const Session &session, const NewRea
     {
         return failure;
     }
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!query.prepare(QStringLiteral("INSERT INTO users (username, display_name, password_hash, role, is_active) "
                                       "VALUES (?, ?, ?, 'reader', 1)")))
     {
@@ -279,7 +280,7 @@ QString updateReader(QSqlDatabase database, const Session &session, qint64 reade
     {
         return failure;
     }
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!query.prepare(QStringLiteral("SELECT user_id, full_name, contact FROM readers WHERE id = ? FOR UPDATE")))
     {
         return failure;
@@ -361,7 +362,7 @@ QString deactivateReader(QSqlDatabase database, const Session &session, qint64 r
     {
         return failure;
     }
-    QSqlQuery query(database);
+    DatabaseQuery query(database);
     if (!query.prepare(QStringLiteral("SELECT user_id FROM readers WHERE id = ? FOR UPDATE")))
     {
         return failure;
