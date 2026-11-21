@@ -183,7 +183,8 @@ QString validateSession(QSqlDatabase database, const Session &session)
     }
 
     const auto current = readSession(query);
-    if (!current || current->role != session.role || current->readerId != session.readerId)
+    if (!current || current->role != session.role || current->readerId != session.readerId
+        || current->displayName != session.displayName)
     {
         return invalidSession;
     }
