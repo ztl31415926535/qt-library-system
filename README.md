@@ -1,5 +1,7 @@
 # 基于 Qt 的图书管理系统
 
+**按成员看代码：**[四人代码分工与答辩导览](docs/defense-guide.md)。1 号 `src/accounts/`，2 号 `src/catalog/`，3 号 `src/loans/`，4 号 `src/services/`；公共借阅/预约工具位于 `src/shared/`。每个目录有简短的 README。
+
 ## 2026-11-21 完整集成版
 
 已合并 `feat/accounts`、`feat/catalog`、`feat/loans`，以已有集成分支的预约与续借流程为基础统一接口。合并决策及验证见 [集成说明](docs/integration.md)。

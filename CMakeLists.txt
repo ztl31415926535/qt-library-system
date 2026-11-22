@@ -34,6 +34,11 @@ add_executable(qt-library-system
     src/loans/reader_history.h
     src/services/page.cpp
     src/services/page.h
+    src/services/service.cpp
+    src/services/service.h
+    src/shared/circulation_types.h
+    src/shared/circulation_support.h
+    src/shared/circulation_support.cpp
 )
 
 target_compile_features(qt-library-system PRIVATE cxx_std_17)
@@ -71,7 +76,7 @@ endif()
 
 if(BUILD_TESTING)
     foreach(suite accounts integration)
-        add_executable(${suite}-tests tests/${suite}_tests.cpp src/localdatabase.cpp src/accounts/authentication.cpp src/accounts/readers.cpp src/loans/circulation.cpp)
+        add_executable(${suite}-tests tests/${suite}_tests.cpp src/localdatabase.cpp src/accounts/authentication.cpp src/accounts/readers.cpp src/loans/circulation.cpp src/services/service.cpp src/shared/circulation_support.cpp)
         target_compile_features(${suite}-tests PRIVATE cxx_std_17)
         target_include_directories(${suite}-tests PRIVATE src)
         target_link_libraries(${suite}-tests PRIVATE catalog-core Qt6::Widgets Qt6::Network Qt6::Test)

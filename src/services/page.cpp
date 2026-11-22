@@ -1,6 +1,7 @@
 #include "page.h"
 #include "../accounts/authentication.h"
-#include "../loans/circulation.h"
+#include "service.h"
+#include "../loans/circulation.h" // Collecting a reservation creates a loan through module 3.
 #include "../pages.h"
 
 #include <QAbstractButton>
@@ -291,7 +292,7 @@ QWidget *createOverduePage(QSqlDatabase database, const Accounts::Session &sessi
     {
         model->removeRows(0, model->rowCount());
         QVector<Circulation::LoanRecord> loans;
-        const QString error = Circulation::listLoans(database, session, loans, true);
+        const QString error = Circulation::listOverdueLoans(database, session, loans);
         if (!error.isEmpty())
         {
             status->setText(error);
