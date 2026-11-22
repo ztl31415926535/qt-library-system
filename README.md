@@ -1,5 +1,7 @@
 # 基于 Qt 的图书管理系统
 
+**组员接下来怎么做：**[协作与验收指导书](docs/team-next-steps.md)，包含运行步骤、每人任务、材料清单、Git 提交和全组联调安排。
+
 **按成员看代码：**[四人代码分工与答辩导览](docs/defense-guide.md)。1 号 `src/accounts/`，2 号 `src/catalog/`，3 号 `src/loans/`，4 号 `src/services/`；公共借阅/预约工具位于 `src/shared/`。每个目录有简短的 README。
 
 ## 2026-11-21 完整集成版
