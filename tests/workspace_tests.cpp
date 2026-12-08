@@ -504,11 +504,13 @@ private slots:
             QTRY_VERIFY(window.findChild<QListWidget *>("roleNavigation"));
             QVERIFY(goToPage(window, QStringLiteral("reservations")));
             reservations = window.findChild<QTableView *>("reservationsTable");
-            QVERIFY(reservations);
+            QTRY_VERIFY(reservations && reservations->isVisible());
             QCOMPARE(reservations->model()->rowCount(), 1);
             QCOMPARE(reservationValue(window, 2), QStringLiteral("待取书"));
             QVERIFY(QDateTime::fromString(reservationValue(window, 4), QStringLiteral("yyyy-MM-dd HH:mm")).isValid());
             reservations->selectRow(0);
+            QCOMPARE(reservations->selectionModel()->selectedRows().size(), 1);
+            QTRY_VERIFY(isActionEnabled(window, QStringLiteral("reservationCollect")));
             capture(window, QStringLiteral("预约接力-03-甲归还-乙待取"));
             clickVisible(window, QStringLiteral("reservationCollect"));
             QCOMPARE(reservationValue(window, 2), QStringLiteral("已取书"));
