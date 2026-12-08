@@ -1,8 +1,31 @@
-# 基于 Qt 的图书管理系统
+# Libra 智慧图书馆
 
 **组员接下来怎么做：**[协作与验收指导书](docs/team-next-steps.md)，包含运行步骤、每人任务、材料清单、Git 提交和全组联调安排。
 
 **按成员看代码：**[四人代码分工与答辩导览](docs/defense-guide.md)。1 号 `src/accounts/`，2 号 `src/catalog/`，3 号 `src/loans/`，4 号 `src/services/`；公共借阅/预约工具位于 `src/shared/`。每个目录有简短的 README。
+
+
+## Libra P0
+
+管理员登录后进入「总览」，查看上架馆藏总册数、未归还册数、近 30 日有借阅的读者、逾期及三天内到期的册数，并可从最近借阅和分类洞察进入后台记录。读者进入「图书发现」，可以按关键词、分类和可借状态浏览书目，从详情办理借阅或预约。「借阅管理」下设「借阅记录」和「逾期查询」。
+
+使用 Qt 6、C++17 和 CMake 构建。将 `Qt6_DIR` 或 `CMAKE_PREFIX_PATH` 指向本机 Qt 安装后执行：
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --parallel
+ctest --test-dir build -C Debug --output-on-failure
+```
+
+在 macOS 或 Linux 的终端中运行以下命令。Windows 可从对应构建配置的目录启动 `qt-library-system.exe`，并确保 Qt 运行库可用。
+
+```sh
+env -u QT_LIBRARY_CONFIG ./build/qt-library-system
+env -u QT_LIBRARY_CONFIG ./build/qt-library-system --demo
+env -u QT_LIBRARY_CONFIG ./build/qt-library-system --demo --preview
+```
+
+普通启动使用持久化的本地 SQLite 数据。`--demo` 使用带演示标记的临时库，每次启动重新载入初始示例。`--preview` 打开旧版模块预览，与 `--demo` 组合时使用临时预览库。演示账号见下表。
 
 ## 2026-11-21 完整集成版
 
@@ -64,7 +87,7 @@ Windows 联调使用 Qt 6.9.3 MinGW 64-bit、MinGW-w64 GCC 13.1.0、CMake 3.30.5
 
 从早期 MySQL 底座升级时，再导入一次 `database/mysql/schema.sql`，补齐预约、续借和图书分类表，并沿用已有记录。借书和预约写入在锁住书目及读者行后复查账号状态，与注销保持一致。
 
-「图书管理」支持分类维护、录入、修改和上下架。有未还借阅或有效预约的图书须处理完后再下架。「图书查询」支持按书名、作者、馆藏编号和分类检索。现有图书模块与 SQLite 测试见 [图书管理与查询说明](docs/catalog.md)。配置、构建后可运行 `ctest --test-dir build --output-on-failure` 复验图书回归。
+「馆藏中心」支持分类维护、录入、修改和上下架。有未还借阅或有效预约的图书须处理完后再下架。「图书发现」支持按书名、作者、分类和可借状态筛选，馆藏中心另可按馆藏编号检索。现有图书模块与 SQLite 测试见 [图书管理与查询说明](docs/catalog.md)。配置、构建后可运行 `ctest --test-dir build --output-on-failure` 复验图书回归。
 
 ### 演示借还流程
 
@@ -77,7 +100,7 @@ Windows 联调使用 Qt 6.9.3 MinGW 64-bit、MinGW-w64 GCC 13.1.0、CMake 3.30.5
 
 ### SQLite 预览
 
-清除运行环境中的 `QT_LIBRARY_CONFIG` 并传入 `--preview`，可打开本地 SQLite 双端开发预览。预览使用应用数据目录里的 `library.db`，按原 `database/schema.sql` 初始化。正常登录仍使用上面的 MySQL 配置。
+清除运行环境中的 `QT_LIBRARY_CONFIG` 并传入 `--preview`，可打开本地 SQLite 双端开发预览。预览使用应用数据目录里的 `library.db`，按原 `database/schema.sql` 初始化。正常启动按是否设置 `QT_LIBRARY_CONFIG` 选择共享 MySQL 或完整本地 SQLite。
 
 ## Git 协作
 

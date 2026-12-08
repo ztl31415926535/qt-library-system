@@ -79,9 +79,10 @@ QString openMysql(const QString &path)
     return {};
 }
 
-QString openSqlitePreview()
+QString openSqlitePreview(const QString &isolatedDirectory)
 {
-    const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const QString directory = isolatedDirectory.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : isolatedDirectory;
     if (directory.isEmpty() || !QDir().mkpath(directory))
     {
         return QStringLiteral("无法创建数据库目录：%1").arg(directory);
@@ -140,7 +141,7 @@ QString initializeDatabaseSchema(QSqlDatabase database)
     return {};
 }
 
-QString initializeDatabase()
+QString initializeDatabase(const QString &isolatedDirectory)
 {
     if (QSqlDatabase::contains())
     {
@@ -149,7 +150,7 @@ QString initializeDatabase()
 
     const QString error = qEnvironmentVariableIsSet("QT_LIBRARY_CONFIG")
         ? openMysql(qEnvironmentVariable("QT_LIBRARY_CONFIG"))
-        : QCoreApplication::arguments().contains("--preview") ? openSqlitePreview() : initializeLocalDatabase();
+        : QCoreApplication::arguments().contains("--preview") ? openSqlitePreview(isolatedDirectory) : initializeLocalDatabase(isolatedDirectory);
     if (!error.isEmpty() && QSqlDatabase::contains())
     {
         QSqlDatabase::removeDatabase(QSqlDatabase::defaultConnection);

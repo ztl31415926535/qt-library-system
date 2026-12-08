@@ -146,9 +146,10 @@ QString initializeLocalSchema(QSqlDatabase database)
     return migrateLoansForeignKey(database);
 }
 
-QString initializeLocalDatabase()
+QString initializeLocalDatabase(const QString &isolatedDirectory)
 {
-    const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    const QString directory = isolatedDirectory.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : isolatedDirectory;
     if (directory.isEmpty() || !QDir().mkpath(directory))
     {
         return QStringLiteral("无法创建数据库目录：%1").arg(directory);

@@ -4,8 +4,8 @@
 
 class QSqlDatabase;
 
-QString initializeDatabase();
+QString initializeDatabase(const QString &isolatedDirectory = {});
 QString initializeDatabaseSchema(QSqlDatabase database);
 
 QString initializeLocalSchema(QSqlDatabase database);
-QString initializeLocalDatabase();
+QString initializeLocalDatabase(const QString &isolatedDirectory = {});

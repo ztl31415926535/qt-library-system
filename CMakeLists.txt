@@ -24,6 +24,9 @@ add_executable(qt-library-system
     src/accounts/reader_pages.h
     src/accounts/page.cpp
     src/catalog/page.cpp
+    src/catalog/discovery.cpp
+    src/overview/overview.cpp
+    src/overview/snapshot.cpp
     src/catalog/dialogs.cpp
     src/catalog/dialogs.h
     src/loans/page.cpp
@@ -56,7 +59,7 @@ qt_add_resources(qt-library-system library_schema
 
 qt_add_resources(qt-library-system library_styles
     PREFIX "/"
-    FILES src/workspace.qss
+    FILES src/workspace.qss src/ui_chevron.png
 )
 
 include(CTest)

@@ -1,4 +1,5 @@
 #include "../pages.h"
+#include "../ui_visuals.h"
 #include "../accounts/authentication.h"
 #include "circulation.h"
 #include "page.h"
@@ -80,7 +81,7 @@ QString loanState(const Circulation::LoanRecord &loan, const QDate &today)
 class LoansPage : public QWidget
 {
 public:
-    LoansPage(QSqlDatabase connection, const Accounts::Session &currentSession)
+    LoansPage(QSqlDatabase connection, const Accounts::Session &currentSession, const std::function<void()> &openDiscovery)
         : database(connection), session(currentSession)
     {
         setObjectName(QStringLiteral("loansPage"));
@@ -122,7 +123,7 @@ public:
                     table->selectRow(row);table->scrollTo(model->index(row,0));return;
                 }
             }
-            status->setText(QStringLiteral("当前筛选结果中没有即将到期或逾期记录。"));
+            LibraUi::setFeedback(status, QStringLiteral("当前筛选结果中没有即将到期或逾期记录。"));
         });
 
         table = new QTableView;
@@ -138,10 +139,22 @@ public:
         table->setSelectionMode(QAbstractItemView::SingleSelection);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setAlternatingRowColors(true);
+        table->setWordWrap(false);
         table->verticalHeader()->hide();
-        table->verticalHeader()->setDefaultSectionSize(36);
-        table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-        table->horizontalHeader()->setSectionResizeMode(TitleColumn, QHeaderView::Stretch);
+        table->verticalHeader()->setDefaultSectionSize(44);
+        auto *header = table->horizontalHeader();
+        header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        header->setSectionResizeMode(QHeaderView::ResizeToContents);
+        header->setSectionResizeMode(TitleColumn, QHeaderView::Stretch);
+        for (const int column : {BorrowedColumn, ReturnedColumn})
+        {
+            header->setSectionResizeMode(column, QHeaderView::Interactive);
+            header->resizeSection(column, 149);
+        }
+        header->setSectionResizeMode(DueColumn, QHeaderView::Interactive);
+        header->resizeSection(DueColumn, 108);
+        header->setSectionResizeMode(StatusColumn, QHeaderView::Interactive);
+        header->resizeSection(StatusColumn, 88);
         if (session.role == Accounts::Role::Reader)
         {
             table->hideColumn(ReaderColumn);
@@ -155,6 +168,12 @@ public:
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
         actions->addWidget(status, 1);
+        if (openDiscovery)
+        {
+            discovery = new QPushButton(QStringLiteral("去图书发现"));
+            actions->addWidget(discovery);
+            connect(discovery, &QPushButton::clicked, this, openDiscovery);
+        }
         if (session.role == Accounts::Role::Reader)
         {
             renew = new QPushButton(QStringLiteral("续借"));
@@ -219,7 +238,7 @@ private:
             return;
         }
         const auto *loan = selectedLoan();
-        const bool active = loan && !loan->returnedAt.isValid();
+        const bool active = loadError.isEmpty() && loan && !loan->returnedAt.isValid();
         giveBack->setEnabled(active);
         renew->setEnabled(active);
     }
@@ -230,16 +249,30 @@ private:
         const QDate today = Circulation::businessDate();
         const QString search = keyword ? keyword->text().trimmed() : QString();
         model->removeRows(0, model->rowCount());
-        int open=0, due=0;
-        for(const auto &loan:records) if(!loan.returnedAt.isValid()) {++open;if(loan.dueDate<=today.addDays(3))++due;}
-        summary->setText(session.role==Accounts::Role::Reader
-            ? QStringLiteral("已借 %1 册 · 还可借 %2 册 · 借期 30 天 · 3 天内到期或逾期 %3 册").arg(open).arg(qMax(0,5-open)).arg(due)
+        int open = 0;
+        int due = 0;
+        for (const auto &loan : records)
+        {
+            if (!loan.returnedAt.isValid())
+            {
+                ++open;
+                if (loan.dueDate.isValid() && loan.dueDate <= today.addDays(upcomingDays))
+                {
+                    ++due;
+                }
+            }
+        }
+        summary->setText(session.role == Accounts::Role::Reader
+            ? QStringLiteral("已借 %1 册 · 还可借 %2 册 · 借期 30 天 · 3 天内到期或逾期 %3 册").arg(open).arg(qMax(0, 5 - open)).arg(due)
             : QStringLiteral("未归还 %1 册 · 3 天内到期或逾期 %2 册").arg(open).arg(due));
         for (const auto &loan : records)
         {
-            const int filter=stateFilter->currentIndex();
-            if((filter==1 && loan.returnedAt.isValid()) || (filter==2 && !loan.returnedAt.isValid())
-                || (filter==3 && (loan.returnedAt.isValid() || loan.dueDate>=today))) continue;
+            const int filter = stateFilter->currentIndex();
+            if ((filter == 1 && loan.returnedAt.isValid()) || (filter == 2 && !loan.returnedAt.isValid())
+                || (filter == 3 && (loan.returnedAt.isValid() || !loan.dueDate.isValid() || loan.dueDate >= today)))
+            {
+                continue;
+            }
             if (!search.isEmpty() && !loan.readerName.contains(search, Qt::CaseInsensitive)
                 && !loan.cardNumber.contains(search, Qt::CaseInsensitive) && !loan.title.contains(search, Qt::CaseInsensitive))
             {
@@ -248,11 +281,24 @@ private:
 
             auto *id = new QStandardItem(QString::number(loan.id));
             id->setData(loan.id, Qt::UserRole);
-            const QString due = loan.dueDate.isValid() ? loan.dueDate.toString(Qt::ISODate) : QStringLiteral("—");
+            auto *state = new QStandardItem(loanState(loan, today));
+            if (loan.returnedAt.isValid())
+            {
+                state->setForeground(QColor("#23634F"));
+            }
+            else if (loan.dueDate.isValid() && loan.dueDate < today)
+            {
+                state->setForeground(QColor("#9C3944"));
+            }
+            else if (loan.dueDate.isValid() && loan.dueDate <= today.addDays(upcomingDays))
+            {
+                state->setForeground(QColor("#805316"));
+            }
+            const QString dueDate = loan.dueDate.isValid() ? loan.dueDate.toString(Qt::ISODate) : QStringLiteral("—");
             model->appendRow({id, new QStandardItem(loan.title), new QStandardItem(loan.readerName),
                 new QStandardItem(loan.cardNumber), new QStandardItem(displayTime(loan.borrowedAt)),
-                new QStandardItem(due), new QStandardItem(displayTime(loan.returnedAt)),
-                new QStandardItem(QString::number(loan.renewCount)), new QStandardItem(loanState(loan, today))});
+                new QStandardItem(dueDate), new QStandardItem(displayTime(loan.returnedAt)),
+                new QStandardItem(QString::number(loan.renewCount)), state});
             if (loan.id == selectedId)
             {
                 table->selectRow(model->rowCount() - 1);
@@ -260,26 +306,30 @@ private:
         }
         if (!loadError.isEmpty())
         {
-            status->setText(loadError);
+            LibraUi::setFeedback(status, loadError, QStringLiteral("error"));
         }
         else if (model->rowCount() != 0)
         {
-            status->setText(QStringLiteral("共 %1 条借阅记录").arg(model->rowCount()));
+            LibraUi::setFeedback(status, QStringLiteral("共 %1 条借阅记录").arg(model->rowCount()));
         }
         else
         {
-            status->setText(search.isEmpty() ? QStringLiteral("暂无借阅记录") : QStringLiteral("未找到匹配的借阅记录"));
+            LibraUi::setFeedback(status, records.isEmpty() ? QStringLiteral("暂无借阅记录") : QStringLiteral("未找到匹配的借阅记录"));
+        }
+        if (discovery)
+        {
+            discovery->setVisible(loadError.isEmpty() && records.isEmpty());
         }
         updateActions();
     }
 
     void reload()
     {
-        records.clear();
-        loadError = Circulation::listLoans(database, session, records);
-        if (!loadError.isEmpty())
+        QVector<Circulation::LoanRecord> refreshed;
+        loadError = Circulation::listLoans(database, session, refreshed);
+        if (loadError.isEmpty())
         {
-            records.clear();
+            records = std::move(refreshed);
         }
         render();
     }
@@ -310,11 +360,11 @@ private:
         reload();
         if (!error.isEmpty())
         {
-            status->setText(error);
+            LibraUi::setFeedback(status, error, QStringLiteral("error"));
         }
         else if (loadError.isEmpty())
         {
-            status->setText(QStringLiteral("已%1图书。").arg(action));
+            LibraUi::setFeedback(status, QStringLiteral("已%1图书。").arg(action), QStringLiteral("success"));
         }
     }
 
@@ -328,12 +378,13 @@ private:
     QLabel *status = nullptr;
     QPushButton *giveBack = nullptr;
     QPushButton *renew = nullptr;
+    QPushButton *discovery = nullptr;
 };
 }
 
-QWidget *createLoansPage(QSqlDatabase database, const Accounts::Session &session)
+QWidget *createLoansPage(QSqlDatabase database, const Accounts::Session &session, const std::function<void()> &openDiscovery)
 {
-    return new LoansPage(database, session);
+    return new LoansPage(database, session, openDiscovery);
 }
 
 QWidget *createLoansPage(bool admin)

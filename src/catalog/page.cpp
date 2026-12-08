@@ -1,6 +1,7 @@
 #include "../pages.h"
 #include "catalog.h"
 #include "dialogs.h"
+#include "discovery.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
@@ -20,20 +21,35 @@ namespace Catalog {
 namespace {
 class Page : public QWidget {
 public:
-    explicit Page(bool administrator, const CatalogActions &circulation = {})
+    explicit Page(bool administrator, const CatalogActions &circulation = {}, bool workspace = false)
         : admin(administrator), service(administrator), circulation(circulation)
     {
         setObjectName(QStringLiteral("catalogPage"));
-        setStyleSheet(Catalog::styleSheet());
+        const QString pageStyle = QStringLiteral(R"(
+            QWidget#catalogPage { background: #F5F7FA; }
+            QLabel[role="title"] { color: #17263B; font-size: 30px; font-weight: 600; }
+            QLabel[role="muted"] { color: #52647B; }
+            QFrame[role="card"] { background: white; border: 1px solid #DFE6EF; border-radius: 12px; }
+            QLabel[role="metric"] { color: #17263B; font-size: 28px; font-weight: 600; }
+        )");
+        setStyleSheet(workspace ? pageStyle : Catalog::styleSheet() + pageStyle);
         setAttribute(Qt::WA_StyledBackground, true);
         auto *layout = new QVBoxLayout(this);
-        layout->setContentsMargins(20, 18, 20, 18);
+        if (workspace)
+        {
+            layout->setContentsMargins(0, 0, 0, 0);
+        }
+        else
+        {
+            layout->setContentsMargins(20, 18, 20, 18);
+        }
         layout->setSpacing(12);
         auto *top = new QHBoxLayout;
         auto *titles = new QVBoxLayout;
-        auto *title = new QLabel(admin ? QStringLiteral("图书管理") : QStringLiteral("发现好书"));
+        auto *title = new QLabel(admin ? (workspace ? QStringLiteral("馆藏中心") : QStringLiteral("图书管理"))
+                                      : QStringLiteral("发现好书"));
         title->setProperty("role", "title");
-        auto *subtitle = new QLabel(admin ? QStringLiteral("维护馆藏、分类与库存，让每一本书都有迹可循。")
+        auto *subtitle = new QLabel(admin ? QStringLiteral("维护书目、分类和库存")
                                          : QStringLiteral("按书名、作者或分类检索，找到现在可以借阅的书。"));
         subtitle->setProperty("role", "muted");
         subtitle->setWordWrap(true);
@@ -223,6 +239,15 @@ public:
         refresh();
     }
 
+    void filterCategory(const QString &value)
+    {
+        resetFilters();
+        reloadCategories();
+        const QSignalBlocker blocker(category);
+        category->setCurrentIndex(value.isEmpty() ? 1 : qMax(0, category->findData(value)));
+        refresh();
+    }
+
 protected:
     void showEvent(QShowEvent *event) override
     {
@@ -368,5 +393,13 @@ QWidget *createCatalogPage(bool admin) { return new Catalog::Page(admin); }
 
 QWidget *createCatalogPage(bool admin, const CatalogActions &actions)
 {
-    return new Catalog::Page(admin, actions);
+    return new Catalog::Page(admin, actions, true);
+}
+
+void filterCatalogCategory(QWidget *page, const QString &category)
+{
+    if (auto *catalog = dynamic_cast<Catalog::Page *>(page))
+    {
+        catalog->filterCategory(category);
+    }
 }
