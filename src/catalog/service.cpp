@@ -35,7 +35,7 @@ QString Service::save(const Book *before, const QString &title, const QString &a
     Book book = before ? *before : Book{};
     const int borrowed = before ? before->total - before->available : 0;
     if (borrowed < 0 || (before && before->available < 0)) return QStringLiteral("原库存数据异常，请联系组长检查数据库。");
-    if (total < borrowed) return QStringLiteral("已有 %1 册借出，总册数不能少于 %1。请先完成归还。").arg(borrowed);
+    if (total < borrowed) return QStringLiteral("已有 %1 册被借阅或预约预留，总册数不能少于 %1。请先处理相关记录。").arg(borrowed);
     book.title = title.trimmed();
     book.author = author.trimmed();
     book.category = category.isNull() ? QStringLiteral("") : category;

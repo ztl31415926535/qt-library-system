@@ -6,6 +6,8 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QCheckBox>
+#include <QSet>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -692,6 +694,20 @@ private:
         inputRow->addWidget(searchButton);
         inputRow->addWidget(clear);
         search->content->addLayout(inputRow);
+        auto *advanced=new QGridLayout;
+        titlePart=new QLineEdit; authorPart=new QLineEdit; categoryPart=new QLineEdit;
+        titlePart->setObjectName("titleFilter"); authorPart->setObjectName("authorFilter"); categoryPart->setObjectName("searchCategory");
+        titlePart->setPlaceholderText(QStringLiteral("书名包含…")); authorPart->setPlaceholderText(QStringLiteral("作者包含…"));
+        categoryPart->setPlaceholderText(QStringLiteral("完整分类名称，可留空"));
+        const QList<QPair<QString,QLineEdit*>> inputs{{QStringLiteral("书名"),titlePart},{QStringLiteral("作者"),authorPart},{QStringLiteral("分类"),categoryPart}};
+        for (int i=0;i<inputs.size();++i) {
+            inputs[i].second->setAccessibleName(inputs[i].first); inputs[i].second->setClearButtonEnabled(true);
+            advanced->addWidget(new QLabel(inputs[i].first),i,0); advanced->addWidget(inputs[i].second,i,1);
+            connect(inputs[i].second,&QLineEdit::returnPressed,this,[this]{runSearch(false);});
+        }
+        searchAvailable=new QCheckBox(QStringLiteral("只看可借")); searchAvailable->setObjectName("searchAvailableOnly");
+        advanced->addWidget(searchAvailable,2,2);
+        search->content->addLayout(advanced);
         auto *semantic =
             sectionHeader(search->content, QStringLiteral("搜索结果"), QStringLiteral("自然语言搜索"), "naturalSearch");
         semantic->setToolTip(QStringLiteral("描述阅读需求后，点击从馆藏匹配相关图书"));
@@ -738,21 +754,34 @@ private:
                     delay->stop();
                     runSearch(true);
                 });
+        for (auto *input : {titlePart,authorPart,categoryPart}) {
+            connect(input,&QLineEdit::textChanged,this,[this,delay]{ model.cancel(); ++searchVersion; delay->start(); });
+        }
+        connect(searchAvailable,&QCheckBox::toggled,this,[this,delay]{ model.cancel(); ++searchVersion; delay->start(); });
         connect(clear, &QPushButton::clicked, this,
                 [this]
                 {
-                    keyword->clear();
+                    const QSignalBlocker block(keyword);
+                    keyword->clear(); titlePart->clear(); authorPart->clear(); categoryPart->clear(); searchAvailable->setChecked(false);
+                    runSearch(false);
                     keyword->setFocus(Qt::OtherFocusReason);
                 });
     }
 
+    Catalog::Filter advancedFilter() const {
+        Catalog::Filter filter;
+        filter.title=titlePart->text(); filter.author=authorPart->text();
+        filter.category=categoryPart->text().trimmed(); filter.availableOnly=searchAvailable->isChecked();
+        return filter;
+    }
     void runSearch(bool semantic)
     {
         model.cancel();
         const quint64 serial = ++searchVersion;
         const auto text = keyword->text().trimmed();
         search->verticalScrollBar()->setValue(0);
-        if (text.isEmpty())
+        const auto filter=advancedFilter();
+        if (text.isEmpty() && filter.title.trimmed().isEmpty() && filter.author.trimmed().isEmpty() && filter.category.isEmpty() && !filter.availableOnly)
         {
             searchGrid->showBooks({});
             setMessage(searchNotice, {}, QStringLiteral("输入关键词查找馆藏图书。"));
@@ -761,14 +790,14 @@ private:
         if (!semantic)
         {
             QVector<Book> matches;
-            const auto error = library.search(text, matches);
+            const auto error = library.search(text, filter, matches);
             publishSearch(matches, error);
             return;
         }
 
         setMessage(searchNotice, {}, QStringLiteral("正在理解阅读需求…"));
         model.extractIntent(text,
-                            [this, serial, text](std::optional<ReaderCatalog::SearchIntent> intent)
+                            [this, serial, text, filter](std::optional<ReaderCatalog::SearchIntent> intent)
                             {
                                 if (serial != searchVersion)
                                 {
@@ -782,6 +811,13 @@ private:
                                     localIntent.availableOnly = intent->availableOnly;
                                     intent.reset();
                                     error = library.recommend(text, localIntent, matches);
+                                }
+                                if (error.isEmpty()) {
+                                    QVector<Book> permitted;
+                                    error=library.search({},filter,permitted);
+                                    QSet<qint64> allowed;
+                                    for(const auto &book:permitted) allowed.insert(book.id);
+                                    matches.erase(std::remove_if(matches.begin(),matches.end(),[&allowed](const Book &book){return !allowed.contains(book.id);}),matches.end());
                                 }
                                 publishSearch(matches, error, !intent.has_value());
                             });
@@ -843,7 +879,8 @@ private:
     QLabel *count;
     QComboBox *category;
     QComboBox *sorting;
-    QLineEdit *keyword;
+    QLineEdit *keyword, *titlePart, *authorPart, *categoryPart;
+    QCheckBox *searchAvailable;
     QPushButton *previous;
     QPushButton *next;
     BookGrid *featuredGrid;

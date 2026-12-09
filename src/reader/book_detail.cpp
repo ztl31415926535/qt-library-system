@@ -154,6 +154,19 @@ BookDetail::BookDetail(QSqlDatabase database, const Accounts::Session &session, 
         button->setMinimumWidth(132);
         identity->addWidget(button, 0, Qt::AlignLeft);
     }
+    favorite=detailButton(QStringLiteral("加入书架"),"favoriteBook");
+    favorite->setEnabled(false);
+    favorite->setToolTip(QStringLiteral("个人书架服务尚未配置"));
+    identity->addWidget(favorite,0,Qt::AlignLeft);
+    connect(favorite,&QPushButton::clicked,this,[this] {
+        if(submitting || !this->actions.setFavorite || !this->actions.isFavorite) return;
+        submitting=true; favorite->setEnabled(false);
+        const auto error=this->actions.setFavorite(id,!favoriteState);
+        submitting=false;
+        refresh();
+        if(!error.isEmpty()) showNotice(error,"error");
+        else if(this->actions.dataChanged) this->actions.dataChanged();
+    });
     identity->addStretch();
     hero->addLayout(identity, 1);
     layout->addLayout(hero);
@@ -172,6 +185,8 @@ BookDetail::BookDetail(QSqlDatabase database, const Accounts::Session &session, 
     layout->addSpacing(7);
     layout->addWidget(divider());
     layout->addLayout(metrics);
+    stockBreakdown=detailLabel({},"secondary"); stockBreakdown->setObjectName("detailStockBreakdown");
+    layout->addWidget(stockBreakdown);
     layout->addWidget(divider());
 
     layout->addWidget(detailLabel(QStringLiteral("内容简介"), "section"));
@@ -263,7 +278,8 @@ void BookDetail::load(qint64 newId)
 void BookDetail::refresh()
 {
     showNotice({}, "muted");
-    auto error = library.detail(id, book);
+    auto error = actions.synchronizeStock ? actions.synchronizeStock() : QString{};
+    if(error.isEmpty()) error=library.detail(id, book);
     content->setVisible(error.isEmpty());
     if (!error.isEmpty())
     {
@@ -279,6 +295,23 @@ void BookDetail::refresh()
     historyCount->setText(QString::number(book.borrowCount));
     totalCount->setNum(book.total);
     availableCount->setNum(book.available);
+    QHash<qint64,Catalog::StockView> stocks;
+    const auto stockError=actions.readStock ? actions.readStock({id},stocks) : Catalog::readStockView(database,{id},stocks);
+    const auto stock = stocks.value(id);
+    const bool validStock = stockError.isEmpty() && stocks.contains(id)
+        && stock.total == book.total && stock.available == book.available
+        && stock.borrowed >= 0 && stock.reserved >= 0 && stock.available >= 0
+        && stock.total == stock.available + stock.borrowed + stock.reserved;
+    stockBreakdown->setText(validStock
+        ? QStringLiteral("借出未还 %1 册 · 预约预留 %2 册").arg(stocks[id].borrowed).arg(stocks[id].reserved)
+        : QStringLiteral("库存明细暂不可用，请刷新重试。"));
+    favorite->setEnabled(false);
+    if(actions.isFavorite && actions.setFavorite) {
+        const auto favoriteError=actions.isFavorite(id,favoriteState);
+        favorite->setText(favoriteError.isEmpty() && favoriteState ? QStringLiteral("移出书架") : QStringLiteral("加入书架"));
+        favorite->setEnabled(favoriteError.isEmpty() && !submitting);
+        favorite->setToolTip(favoriteError);
+    }
     showDescription();
     showPublication();
 
@@ -390,6 +423,7 @@ void BookDetail::submit(bool isBorrow)
         circulationChanged();
     }
     submitting = false;
+    if(error.isEmpty() && actions.dataChanged) actions.dataChanged();
     refresh();
     const auto refreshMessage = notice->text();
     QString message = error.isEmpty() ? (isBorrow ? QStringLiteral("借阅成功，可在「我的借阅」查看应还日期。")
