@@ -7,20 +7,34 @@
 
 ## 读者端第二阶段
 
-图书发现页显示精选图书和本周热门。搜索、全量馆藏、借阅榜单及 AI 馆长均有独立入口，图书卡片统一进入详情。详情按需展开简介、出版信息与分类标签，并沿用现有借阅确认和预约流程。本周按北京时间周一零时起算，近 30 天按当前时刻向前滚动。榜单由借阅流水计算，归还后保留历史次数，续借不增加次数。
+- **图书发现**展示精选封面和本周热门。从此进入独立搜索、分类书单或全部馆藏。支持使用书名、作者、ISBN、分类和标签搜索。
+- **图书详情**统一承接首页、搜索、榜单和 AI 推荐。简介与出版信息可展开，借阅确认、归还及预约沿用原业务流程。
+- **借阅榜单**按真实借阅流水统计，提供本周、近 30 天及历史总榜。本周从北京时间周一零时起算。归还后保留历史次数，续借只更新应还日期。
+- **AI 馆长**支持自然语言找书、馆藏状态查询和相关图书推荐。推荐卡片来自本馆数据库。
 
-### 体验完整馆藏
+### 快速体验完整馆藏
 
-使用下节的 Qt 6 / CMake 构建步骤，启动 `qt-library-system --demo` 并以读者 `123456 / 123456` 登录。演示模式使用隔离的临时 SQLite 库，载入[书目清单](database/reader-books.json)及本地封面。馆藏数量与历史流水为合成演示数据，退出后清除。原创展示图标有来源类型，对应出版社封面许可随清单记录。
+使用 Qt 6、C++17 和 CMake 构建。Qt 不在默认查找路径时，用 `-DCMAKE_PREFIX_PATH` 指向 Qt 安装目录。以下为 macOS 或 Linux 命令。
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+env -u QT_LIBRARY_CONFIG ./build/qt-library-system --demo
+```
+
+使用读者账号 `123456 / 123456` 登录。演示库含 [50 本真实书目](database/reader-books.json)、2 张获准使用的同版本出版封面和 48 张馆藏自制封面。封面随 Qt 资源离线加载，出处和许可见书目清单。馆藏数量与借阅流水是实训数据，存在独立的临时 SQLite 库中，随演示程序退出清理。
+
+本轮在 macOS arm64、Qt 6.12 和 SQLite 上通过 6 套 CTest，覆盖登录、权限、借还预约、导入幂等、统一详情、统计口径及模型降级。模型接口以本机测试服务验证。Windows、共享 MySQL/QODBC 和第三方模型服务仍待实机复验。
 
 ### 持久库导入
 
-普通启动沿用已有数据库和四本旧版示例。完整 SQLite 库自动补建书目扩展表。导入前关闭应用，通过 SQLite 的备份命令保存当前库，并优先在副本上核对导入结果。
+普通启动继续使用持久化数据库，首次新建的本地库预置四本旧版示例。完整 SQLite 库自动补建书目扩展表。导入前关闭应用，通过 SQLite 的备份命令保存当前库，并优先在副本上核对导入结果。
 
 ```sh
 sqlite3 /path/to/library-complete.db ".backup '/path/to/library-before-import.db'"
 ./build/catalog-import --validate-only
-./build/catalog-import --sqlite /path/to/library-complete.db --dry-run
+./build/catalog-import --sqlite /path/to/library-before-import.db --dry-run
 ./build/catalog-import --sqlite /path/to/library-complete.db --apply
 ```
 
@@ -52,7 +66,7 @@ env -u QT_LIBRARY_CONFIG ./build/qt-library-system --demo
 env -u QT_LIBRARY_CONFIG ./build/qt-library-system --demo --preview
 ```
 
-普通启动使用持久化的本地 SQLite 数据。`--demo` 使用带演示标记的临时库，每次启动重新载入初始示例。`--preview` 打开旧版模块预览，与 `--demo` 组合时使用临时预览库。演示账号见下表。
+普通启动使用持久化的本地 SQLite 数据。`--demo` 使用带演示标记的临时库，每次启动重新载入 50 本书目和演示流水。`--preview` 打开旧版模块预览，与 `--demo` 组合时使用临时预览库。演示账号见下表。
 
 ## 2026-11-21 完整集成版
 
@@ -66,9 +80,9 @@ env -u QT_LIBRARY_CONFIG ./build/qt-library-system --demo --preview
 | 读者甲 | 123456 | 123456 |
 | 读者乙 | reader2 | 123456 |
 
-数据保存在 `%LOCALAPPDATA%/QtLibraryTeam/QtLibrarySystem/library-complete.db`。与此前独立图书模块的 `library.db` 分开，重启保留数据。本地模式用于单机演示，各电脑的 SQLite 数据不会自动同步。
+完整本地库 `library-complete.db` 保存在 Qt 的应用数据目录（`QStandardPaths::AppLocalDataLocation`）。例如，Windows 默认位于 `%LOCALAPPDATA%/QtLibraryTeam/QtLibrarySystem/`，macOS 默认为 `~/Library/Application Support/QtLibraryTeam/QtLibrarySystem/`。预览使用同目录下的独立 `library.db`，完整本地库重启后保留。本地模式用于单机演示，各电脑的 SQLite 数据不会自动同步。
 
-演示：甲借走唯一一本《活着》 → 退出登录 → 乙预约 → 甲归还 → 乙在「我的预约」取书。管理员可查看全过程。需要共享数据库时按下文配置 MySQL；本轮已实测 SQLite 全流程，MySQL 路径保留，但未在本机重新验收。
+在首次新建的普通启动库中，可以用仅有一册的《活着》演示预约接力。甲借书并退出登录，乙预约，甲归还，乙在「我的预约」取书。管理员可查看全过程。需要共享数据库时按下文配置 MySQL；本轮已实测 SQLite 全流程，MySQL 路径保留，但未在本机重新验收。
 
 软件工程初级实训项目。读者可以查书、借书、还书和查看个人记录，管理员可以维护图书和读者信息并查询借阅记录。项目采用 C++17、Qt Widgets、Qt SQL 和 CMake。团队联调使用 MySQL 8.4.13 与 QODBC，已有 SQLite 数据用于开发预览。
 
@@ -114,7 +128,7 @@ Windows 联调使用 Qt 6.9.3 MinGW 64-bit、MinGW-w64 GCC 13.1.0、CMake 3.30.5
 
 从早期 MySQL 底座升级时，再导入一次 `database/mysql/schema.sql`，补齐预约、续借和图书分类表，并沿用已有记录。借书和预约写入在锁住书目及读者行后复查账号状态，与注销保持一致。
 
-「馆藏中心」支持分类维护、录入、修改和上下架。有未还借阅或有效预约的图书须处理完后再下架。「图书发现」支持按书名、作者、分类和可借状态筛选，馆藏中心另可按馆藏编号检索。现有图书模块与 SQLite 测试见 [图书管理与查询说明](docs/catalog.md)。配置、构建后可运行 `ctest --test-dir build --output-on-failure` 复验图书回归。
+「馆藏中心」支持分类维护、录入、修改和上下架。有未还借阅或有效预约的图书须处理完后再下架。读者端通过独立搜索页按书名、作者、ISBN、分类或标签查找，通过「全部馆藏」筛选分类和可借状态。管理员在馆藏中心还可按馆藏编号检索。现有图书模块与 SQLite 测试见 [图书管理与查询说明](docs/catalog.md)。配置、构建后可运行 `ctest --test-dir build --output-on-failure` 复验图书回归。
 
 ### 演示借还流程
 
