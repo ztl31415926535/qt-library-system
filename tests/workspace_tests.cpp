@@ -10,6 +10,23 @@
 class WorkspaceTest : public QObject {
     Q_OBJECT
 private slots:
+    void longMessageWraps() {
+        Accounts::LoginEnvironment environment;
+        const QString longMessage = QStringLiteral("数据库已初始化，请重新启动程序以切换配置。")
+            + QStringLiteral("如果刚刚改过连接方式，关掉程序再打开就能用新配置。");
+        auto *page = Accounts::createLoginPage(longMessage, environment);
+        page->resize(1000, 700);
+        page->show();
+        QTest::qWait(50);
+        auto *frame = page->findChild<QFrame*>("formError");
+        auto *label = page->findChild<QLabel*>("formErrorText");
+        QVERIFY(frame);
+        QVERIFY(label);
+        QVERIFY(frame->height() >= label->height() + 16);
+        QVERIFY(label->height() >= 2 * label->fontMetrics().height());
+        delete page;
+    }
+
     void loginNavigateBorrowLogout() {
         const auto fontPath=qEnvironmentVariable("CATALOG_TEST_FONT");
         if(!fontPath.isEmpty()) {int id=QFontDatabase::addApplicationFont(fontPath); if(id>=0) QApplication::setFont(QFont(QFontDatabase::applicationFontFamilies(id).first(),10));}
@@ -27,10 +44,18 @@ private slots:
                 window.findChild<QLineEdit*>("loginPassword")->setText(password);
                 window.findChild<QPushButton*>("loginSubmit")->click();
             };
+            window.findChild<QLineEdit*>("loginUsername")->setText("admin");
+            window.findChild<QLineEdit*>("loginPassword")->setText("wrong");
+            window.findChild<QPushButton*>("loginSubmit")->click();
+            QTest::qWait(50); screenshot("login-error");
+            window.findChild<QLineEdit*>("loginPassword")->clear();
+            window.findChild<QPushButton*>("loginRoleAdmin")->click();
             login("admin","admin"); QTRY_VERIFY(window.findChild<QListWidget*>("roleNavigation"));
-            auto *nav=window.findChild<QListWidget*>("roleNavigation"); QCOMPARE(nav->count(),4);
-            for(int i=0;i<4;++i){nav->setCurrentRow(i);QTest::qWait(10);}
+            auto *nav=window.findChild<QListWidget*>("roleNavigation"); QCOMPARE(nav->count(),5);
+            for(int i=0;i<5;++i){nav->setCurrentRow(i);QTest::qWait(10);}
             nav->setCurrentRow(1); QTest::qWait(20); screenshot("admin-catalog");
+            nav->setCurrentRow(2); QTest::qWait(20); screenshot("admin-import");
+            nav->setCurrentRow(0); QTest::qWait(20); screenshot("admin-readers");
             window.findChild<QPushButton*>("logoutButton")->click();
             QTRY_VERIFY(window.findChild<QLineEdit*>("loginUsername"));
             login("123456","123456"); QTRY_VERIFY(window.findChild<QListWidget*>("roleNavigation"));

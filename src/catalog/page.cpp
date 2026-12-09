@@ -31,10 +31,10 @@ public:
         layout->setSpacing(12);
         auto *top = new QHBoxLayout;
         auto *titles = new QVBoxLayout;
-        auto *title = new QLabel(admin ? QStringLiteral("图书管理") : QStringLiteral("发现好书"));
+        auto *title = new QLabel(admin ? QStringLiteral("图书管理") : QStringLiteral("图书查询"));
         title->setProperty("role", "title");
-        auto *subtitle = new QLabel(admin ? QStringLiteral("维护馆藏、分类与库存，让每一本书都有迹可循。")
-                                         : QStringLiteral("按书名、作者或分类检索，找到现在可以借阅的书。"));
+        auto *subtitle = new QLabel(admin ? QStringLiteral("维护图书信息、分类和库存。")
+                                         : QStringLiteral("按书名、作者或分类找书，看看现在能借哪些。"));
         subtitle->setProperty("role", "muted");
         subtitle->setWordWrap(true);
         titles->addWidget(title);
@@ -61,9 +61,9 @@ public:
         layout->addLayout(top);
         auto *cards = new QHBoxLayout;
         cards->setSpacing(12);
-        titleCount = addCard(cards, QStringLiteral("匹配图书 · 种"));
-        availableCount = addCard(cards, QStringLiteral("匹配库存可借 · 册"));
-        borrowedCount = addCard(cards, QStringLiteral("匹配已占用 · 册"));
+        titleCount = addCard(cards, QStringLiteral("书种"));
+        availableCount = addCard(cards, QStringLiteral("可借册数"));
+        borrowedCount = addCard(cards, QStringLiteral("已借出册数"));
         layout->addLayout(cards);
         auto *searchRow = new QHBoxLayout;
         field = new QComboBox;

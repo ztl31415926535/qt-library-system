@@ -1,4 +1,5 @@
 #include "database.h"
+#include "import/book_import.h"
 
 #include <QDir>
 #include <QFile>
@@ -6,11 +7,45 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QPair>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QVector>
 
 namespace
 {
+QString migrateBookMetadata(QSqlDatabase database)
+{
+    QSqlQuery query(database);
+    if (!query.exec(QStringLiteral("PRAGMA table_info(books)")))
+    {
+        return query.lastError().text();
+    }
+    QStringList columns;
+    while (query.next())
+    {
+        columns.append(query.value(1).toString());
+    }
+
+    const QVector<QPair<QString, QString>> wanted = {
+        {QStringLiteral("isbn"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
+        {QStringLiteral("publisher"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
+        {QStringLiteral("published_at"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
+        {QStringLiteral("summary"), QStringLiteral("TEXT NOT NULL DEFAULT ''")}};
+    for (const auto &column : wanted)
+    {
+        if (columns.contains(column.first))
+        {
+            continue;
+        }
+        if (!query.exec(QStringLiteral("ALTER TABLE books ADD COLUMN %1 %2").arg(column.first, column.second)))
+        {
+            return query.lastError().text();
+        }
+    }
+    return {};
+}
+
 QString migrateLoansForeignKey(QSqlDatabase database)
 {
     QSqlQuery query(database);
@@ -143,6 +178,10 @@ QString initializeLocalSchema(QSqlDatabase database)
         database.rollback();
         return error;
     }
+    if (const QString migration = migrateBookMetadata(database); !migration.isEmpty())
+    {
+        return migration;
+    }
     return migrateLoansForeignKey(database);
 }
 
@@ -167,17 +206,38 @@ QString initializeLocalDatabase()
     {
         database.close();
     }
-    if (error.isEmpty() && fresh) {
-        if (!database.transaction()) return database.lastError().text();
-        QSqlQuery seed(database);
-        const QStringList statements = {
-            QStringLiteral("INSERT INTO catalog_categories VALUES('文学'),('计算机'),('历史')"),
-            QStringLiteral("INSERT INTO books(title,author,category,total_copies,available_copies) VALUES('活着','余华','文学',1,1),('三体','刘慈欣','文学',3,3),('C++ Primer','Stanley B. Lippman','计算机',5,5),('明朝那些事儿','当年明月','历史',2,2)"),
-            QStringLiteral("INSERT INTO users(username,display_name,password_hash,role) SELECT 'reader2','演示读者乙',password_hash,'reader' FROM users WHERE username='123456'"),
-            QStringLiteral("INSERT INTO readers(user_id,card_no,full_name,contact) SELECT id,'0002',display_name,'' FROM users WHERE username='reader2'")
-        };
-        for (const auto &s : statements) if (!seed.exec(s)) { const auto e=seed.lastError().text(); database.rollback(); return e; }
-        if (!database.commit()) { database.rollback(); return database.lastError().text(); }
+    if (!error.isEmpty() || !fresh)
+    {
+        return error;
     }
-    return error;
+    if (!database.transaction())
+    {
+        return database.lastError().text();
+    }
+    QSqlQuery seed(database);
+    const QStringList statements = {
+        QStringLiteral("INSERT INTO users(username,display_name,password_hash,role) SELECT 'reader2','演示读者乙',password_hash,'reader' FROM users WHERE username='123456'"),
+        QStringLiteral("INSERT INTO readers(user_id,card_no,full_name,contact) SELECT id,'0002',display_name,'' FROM users WHERE username='reader2'")
+    };
+    for (const QString &statement : statements)
+    {
+        if (!seed.exec(statement))
+        {
+            const QString failure = seed.lastError().text();
+            database.rollback();
+            return failure;
+        }
+    }
+    if (const QString books = BookImport::seedDemoBooks(database); !books.isEmpty())
+    {
+        database.rollback();
+        return books;
+    }
+    if (!database.commit())
+    {
+        const QString failure = database.lastError().text();
+        database.rollback();
+        return failure;
+    }
+    return {};
 }

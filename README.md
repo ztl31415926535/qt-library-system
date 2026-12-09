@@ -2,13 +2,13 @@
 
 **组员接下来怎么做：**[协作与验收指导书](docs/team-next-steps.md)，包含运行步骤、每人任务、材料清单、Git 提交和全组联调安排。
 
-**按成员看代码：**[四人代码分工与答辩导览](docs/defense-guide.md)。1 号 `src/accounts/`，2 号 `src/catalog/`，3 号 `src/loans/`，4 号 `src/services/`；公共借阅/预约工具位于 `src/shared/`。每个目录有简短的 README。
+**按成员看代码：**[四人代码分工与答辩导览](docs/defense-guide.md)。1 号收尾内容见 [登录、读者账号与公共部分](docs/final-accounts.md)，换电脑构建、配 MySQL、打包看 [构建、运行与交付](docs/deployment.md)。1 号 `src/accounts/`，2 号 `src/catalog/`，3 号 `src/loans/`，4 号 `src/services/`；公共借阅/预约工具位于 `src/shared/`。每个目录有简短的 README。
 
 ## 2026-11-21 完整集成版
 
 已合并 `feat/accounts`、`feat/catalog`、`feat/loans`，以已有集成分支的预约与续借流程为基础统一接口。合并决策及验证见 [集成说明](docs/integration.md)。
 
-**直接运行：**不设置 `QT_LIBRARY_CONFIG` 时，启动即为完整 SQLite 本地模式，支持真实登录、图书管理、读者管理、借还、续借、预约及逾期查询。首次启动自动建库并加入四本演示图书和以下演示账号：
+**直接运行：**不设置 `QT_LIBRARY_CONFIG` 时，启动即为完整 SQLite 本地模式，支持真实登录、图书管理、读者管理、借还、续借、预约及逾期查询。首次启动自动建库并加入 50 本演示图书和以下演示账号：
 
 | 身份 | 账号 | 密码 |
 | --- | --- | --- |
@@ -43,7 +43,7 @@
 
 ## 构建与启动
 
-Windows 联调使用 Qt 6.9.3 MinGW 64-bit、MinGW-w64 GCC 13.1.0、CMake 3.30.5 和 Ninja 1.12.1。在 Qt Creator 打开根目录的 `CMakeLists.txt`，选用对应的桌面套件。已配置 Qt 和编译器的终端也可运行 `cmake -S . -B build -G Ninja`、`cmake --build build`。
+Windows 联调使用 Qt 6.12.0 MinGW 64-bit、MinGW-w64 GCC 13.1.0、CMake 3.30.5 和 Ninja 1.12.1（早期版本在 Qt 6.9.3 上验证过）。在 Qt Creator 打开根目录的 `CMakeLists.txt`，选用对应的桌面套件。已配置 Qt 和编译器的终端也可运行 `cmake -S . -B build -G Ninja`、`cmake --build build`。
 
 ### MySQL 联调
 
@@ -64,6 +64,8 @@ Windows 联调使用 Qt 6.9.3 MinGW 64-bit、MinGW-w64 GCC 13.1.0、CMake 3.30.5
 
 从早期 MySQL 底座升级时，再导入一次 `database/mysql/schema.sql`，补齐预约、续借和图书分类表，并沿用已有记录。借书和预约写入在锁住书目及读者行后复查账号状态，与注销保持一致。
 
+「图书导入」支持下载 CSV 模板、先预览再导入，只新增书目，不覆盖已有图书和库存。
+
 「图书管理」支持分类维护、录入、修改和上下架。有未还借阅或有效预约的图书须处理完后再下架。「图书查询」支持按书名、作者、馆藏编号和分类检索。现有图书模块与 SQLite 测试见 [图书管理与查询说明](docs/catalog.md)。配置、构建后可运行 `ctest --test-dir build --output-on-failure` 复验图书回归。
 
 ### 演示借还流程
@@ -77,7 +79,7 @@ Windows 联调使用 Qt 6.9.3 MinGW 64-bit、MinGW-w64 GCC 13.1.0、CMake 3.30.5
 
 ### SQLite 预览
 
-清除运行环境中的 `QT_LIBRARY_CONFIG` 并传入 `--preview`，可打开本地 SQLite 双端开发预览。预览使用应用数据目录里的 `library.db`，按原 `database/schema.sql` 初始化。正常登录仍使用上面的 MySQL 配置。
+不设置 `QT_LIBRARY_CONFIG` 直接启动，就是本地 SQLite 完整模式，使用应用数据目录里的 `library-complete.db`。早期用于对照的 `--preview` 参数仍然保留：它打开 `library.db`，按旧的 `database/schema.sql` 初始化，只用于看旧界面，正常演示不需要。
 
 ## Git 协作
 

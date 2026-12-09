@@ -2,6 +2,7 @@
 #include "accounts/login_page.h"
 #include "accounts/reader_pages.h"
 #include "database.h"
+#include "import/import_page.h"
 #include "loans/circulation.h"
 #include "loans/page.h"
 #include "loans/reader_history.h"
@@ -20,51 +21,71 @@
 #include <QSqlDatabase>
 #include <QStackedWidget>
 #include <QTabWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
-#include <QTimer>
 
 namespace
 {
 using Accounts::Role;
 using Accounts::Session;
 
+QString connectionText()
+{
+    const DatabaseState state = databaseState();
+    if (!state.connected)
+    {
+        return QStringLiteral("数据库未连接");
+    }
+    const QString mode = state.mode == DatabaseMode::Shared ? QStringLiteral("共享模式") : QStringLiteral("本地模式");
+    const QString refreshed = state.refreshedAt.isValid()
+        ? state.refreshedAt.toString(QStringLiteral("HH:mm")) : QStringLiteral("--:--");
+    return QStringLiteral("%1 · 已连接 · %2 刷新").arg(mode, refreshed);
+}
+
 class LibraryWindow : public QMainWindow
 {
 public:
     LibraryWindow()
     {
-        setWindowTitle(QStringLiteral("图书管理系统"));
+        setWindowTitle(QStringLiteral("Libra 智慧图书馆"));
         setMinimumSize(820, 500);
         resize(1200, 780);
-        showLogin();
+        const QString startup = initializeDatabase();
+        showLogin(startup);
     }
 
 private:
     void showLogin(QString message = {})
     {
-        if (message.isEmpty() && !qEnvironmentVariableIsSet("QT_LIBRARY_CONFIG"))
+        Accounts::LoginEnvironment environment;
+        environment.authenticate = [](const QString &username, const QString &password)
         {
-            message = QStringLiteral("本地完整模式：管理员 admin / admin；读者 123456 / 123456。");
-        }
-        auto *loginPage = Accounts::createLoginPage(
-            message,
-            [](const QString &username, const QString &password)
+            if (!QSqlDatabase::contains())
             {
-                if (!QSqlDatabase::contains())
+                const QString error = initializeDatabase();
+                if (!error.isEmpty())
                 {
-                    const QString error = initializeDatabase();
-                    if (!error.isEmpty())
-                    {
-                        return Accounts::LoginResult{{}, error};
-                    }
+                    return Accounts::LoginResult{{}, error};
                 }
-                return Accounts::login(QSqlDatabase::database(), username, password);
-            },
-            [this](const Session &session)
+            }
+            return Accounts::login(QSqlDatabase::database(), username, password);
+        };
+        environment.openSession = [this](const Session &session)
+        {
+            QTimer::singleShot(0, this, [this, session] { showWorkspace(session); });
+        };
+        environment.registerReader = [](const Accounts::NewReader &request, QString &cardNumber, qint64 &readerId)
+        {
+            if (!QSqlDatabase::contains())
             {
-                QTimer::singleShot(0, this, [this, session] { showWorkspace(session); });
-            });
+                return QStringLiteral("数据库还没有连接，先点下面的“重新连接”。");
+            }
+            return Accounts::registerReader(QSqlDatabase::database(), request, cardNumber, readerId);
+        };
+        environment.retryConnection = [] { return reconnectDatabase(); };
+
+        auto *loginPage = Accounts::createLoginPage(message, environment);
         loginPage->setProperty("canvas", true);
         setCentralWidget(loginPage);
     }
@@ -84,12 +105,21 @@ private:
         headerLayout->setContentsMargins(24, 12, 24, 12);
         auto *title = new QLabel;
         title->setObjectName(QStringLiteral("pageTitle"));
+        auto *badge = new QLabel(connectionText());
+        badge->setObjectName(QStringLiteral("connectionBadge"));
+        badge->setToolTip(databaseState().target);
+        auto *sync = new QPushButton(QStringLiteral("刷新连接"));
+        sync->setObjectName(QStringLiteral("connectionRetryWorkspace"));
+        sync->setProperty("linkButton", true);
+        sync->setCursor(Qt::PointingHandCursor);
         auto *signedIn = new QLabel(session.displayName);
         signedIn->setObjectName(QStringLiteral("signedInAccount"));
         signedIn->setTextFormat(Qt::PlainText);
         auto *logout = new QPushButton(QStringLiteral("退出登录"));
         logout->setObjectName(QStringLiteral("logoutButton"));
         headerLayout->addWidget(title, 1);
+        headerLayout->addWidget(badge);
+        headerLayout->addWidget(sync);
         headerLayout->addWidget(signedIn);
         headerLayout->addWidget(logout);
         layout->addWidget(header);
@@ -99,7 +129,7 @@ private:
         layout->addLayout(body, 1);
         auto *navigationPane = new QWidget;
         navigationPane->setObjectName(QStringLiteral("workspaceNavigation"));
-        navigationPane->setFixedWidth(184);
+        navigationPane->setFixedWidth(196);
         auto *navigationLayout = new QVBoxLayout(navigationPane);
         navigationLayout->setContentsMargins(12, 20, 12, 12);
         auto *roleText = new QLabel(session.role == Role::Admin ? QStringLiteral("管理员") : QStringLiteral("读者"));
@@ -122,7 +152,7 @@ private:
         const auto addPage = [=](const QString &name, QWidget *page)
         {
             navigation->addItem(name);
-            navigation->item(navigation->count()-1)->setSizeHint(QSize(150, 46));
+            navigation->item(navigation->count() - 1)->setSizeHint(QSize(160, 46));
             pages->addWidget(page);
         };
         const auto database = QSqlDatabase::database();
@@ -155,6 +185,7 @@ private:
                     dialog.exec();
                 }));
             addPage(QStringLiteral("图书管理"), createCatalogPage(true, catalogActions));
+            addPage(QStringLiteral("图书导入"), createImportPage(session));
             addPage(QStringLiteral("借阅记录"), createLoansPage(database, session));
             addPage(QStringLiteral("逾期查询"), createServicesPage(database, session));
         }
@@ -170,8 +201,27 @@ private:
         {
             QTimer::singleShot(0, this, [this] { showLogin(); });
         });
+        connect(sync, &QPushButton::clicked, this, [this, session, sync, badge]
+        {
+            sync->setEnabled(false);
+            const QString failure = reconnectDatabase();
+            sync->setEnabled(true);
+            badge->setText(connectionText());
+            if (!failure.isEmpty())
+            {
+                QMessageBox::warning(this, QStringLiteral("连接失败"), failure);
+                return;
+            }
+            const QString check = Accounts::validateSession(QSqlDatabase::database(), session);
+            if (!check.isEmpty())
+            {
+                QTimer::singleShot(0, this, [this, check] { showLogin(check); });
+                return;
+            }
+            QTimer::singleShot(0, this, [this, session] { showWorkspace(session); });
+        });
         connect(navigation, &QListWidget::currentRowChanged, workspace,
-            [this, session, navigation, pages, title](int index)
+            [this, session, navigation, pages, title, badge](int index)
             {
                 if (index < 0)
                 {
@@ -189,6 +239,8 @@ private:
                 {
                     refresh->click();
                 }
+                markDatabaseRefresh();
+                badge->setText(connectionText());
             });
         setCentralWidget(workspace);
         navigation->setCurrentRow(0);
@@ -198,7 +250,7 @@ private:
 QWidget *createPreview()
 {
     auto *window = new QWidget;
-    window->setWindowTitle(QStringLiteral("图书管理系统 · SQLite 预览"));
+    window->setWindowTitle(QStringLiteral("Libra 智慧图书馆 · SQLite 预览"));
     window->resize(850, 520);
 
     auto *layout = new QVBoxLayout(window);
