@@ -1,5 +1,6 @@
 #include <QCoreApplication>
 #include "database.h"
+#include "reader/catalog_import.h"
 
 #include <QDir>
 #include <QFile>
@@ -148,9 +149,25 @@ QString initializeDatabase(const QString &isolatedDirectory)
         return QStringLiteral("数据库已初始化，请重新启动程序以切换配置。");
     }
 
-    const QString error = qEnvironmentVariableIsSet("QT_LIBRARY_CONFIG")
-        ? openMysql(qEnvironmentVariable("QT_LIBRARY_CONFIG"))
-        : QCoreApplication::arguments().contains("--preview") ? openSqlitePreview(isolatedDirectory) : initializeLocalDatabase(isolatedDirectory);
+    const bool demo = !isolatedDirectory.isEmpty() && QCoreApplication::arguments().contains(QStringLiteral("--demo"));
+    const bool preview = QCoreApplication::arguments().contains(QStringLiteral("--preview"));
+    QString error;
+    if (qEnvironmentVariableIsSet("QT_LIBRARY_CONFIG"))
+    {
+        error = openMysql(qEnvironmentVariable("QT_LIBRARY_CONFIG"));
+    }
+    else if (preview)
+    {
+        error = openSqlitePreview(isolatedDirectory);
+    }
+    else
+    {
+        error = initializeLocalDatabase(isolatedDirectory, !demo);
+        if (error.isEmpty() && demo)
+        {
+            error = ReaderCatalog::seedDemoCatalog(QSqlDatabase::database(), ReaderCatalog::seedPath);
+        }
+    }
     if (!error.isEmpty() && QSqlDatabase::contains())
     {
         QSqlDatabase::removeDatabase(QSqlDatabase::defaultConnection);

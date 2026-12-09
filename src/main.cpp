@@ -8,6 +8,7 @@
 #include "loans/reader_history.h"
 #include "overview/overview.h"
 #include "pages.h"
+#include "reader/assistant.h"
 #include "services/page.h"
 #include "ui_visuals.h"
 
@@ -59,6 +60,19 @@ void paintIcon(QPainter &painter, const QRectF &bounds, const QString &name, con
                 painter.drawRoundedRect(QRectF(x, y, 6, 6), 1.6, 1.6);
             }
         }
+    }
+    else if (name == QStringLiteral("ranking"))
+    {
+        painter.drawLine(QPointF(2, 17), QPointF(18, 17));
+        painter.drawRoundedRect(QRectF(3, 10, 3, 7), 0.8, 0.8);
+        painter.drawRoundedRect(QRectF(8.5, 4, 3, 13), 0.8, 0.8);
+        painter.drawRoundedRect(QRectF(14, 7, 3, 10), 0.8, 0.8);
+    }
+    else if (name == QStringLiteral("assistant"))
+    {
+        painter.drawRoundedRect(QRectF(2, 3, 16, 11), 3, 3);
+        painter.drawPolyline(QPolygonF{{6, 14}, {6, 17}, {10, 14}});
+        painter.drawLine(QPointF(6, 8.5), QPointF(14, 8.5));
     }
     else if (name == QStringLiteral("loans"))
     {
@@ -402,10 +416,31 @@ private:
             {
                 return Circulation::reserveBook(database, session, bookId);
             };
-            const auto openDiscovery = [navigate] { navigate(QStringLiteral("discovery")); };
             auto *discovery = createDiscoveryPage(database, session, catalogActions,
-                [navigate] { navigate(QStringLiteral("reservations")); });
+                [navigate] { navigate(QStringLiteral("reservations")); },
+                [navigate] { navigate(QStringLiteral("ranking")); });
+            const auto openDiscovery = [navigate, discovery]
+            {
+                showDiscoveryHome(discovery);
+                navigate(QStringLiteral("discovery"));
+            };
+            const auto openBookFrom = [navigate, discovery](const QString &source, qint64 id)
+            {
+                openReaderBookDetail(discovery, id, [navigate, source] { navigate(source); });
+                navigate(QStringLiteral("discovery"));
+            };
             addPage(QStringLiteral("discovery"), QStringLiteral("图书发现"), discovery);
+            addPage(QStringLiteral("ranking"), QStringLiteral("借阅榜单"), createReaderRanking(database,
+                [openBookFrom](qint64 id) { openBookFrom(QStringLiteral("ranking"), id); }));
+            addPage(QStringLiteral("assistant"), QStringLiteral("AI 馆长"), ReaderAssistant::createPage(database,
+                [openBookFrom](qint64 id) { openBookFrom(QStringLiteral("assistant"), id); }));
+            connect(navigation, &QListWidget::itemClicked, discovery, [discovery](QListWidgetItem *item)
+            {
+                if (item->data(Qt::UserRole).toString() == QStringLiteral("discovery"))
+                {
+                    showDiscoveryHome(discovery);
+                }
+            });
             addPage(QStringLiteral("loans"), QStringLiteral("我的借阅"),
                 recordPage(QStringLiteral("我的借阅"), createLoansPage(database, session, openDiscovery)));
             addPage(QStringLiteral("reservations"), QStringLiteral("我的预约"),

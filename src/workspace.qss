@@ -239,3 +239,138 @@ QScrollArea#adminOverview QScrollBar::sub-page:vertical
     background: transparent;
     height: 0;
 }
+QScrollArea[readerPane="true"], QWidget[readerCanvas="true"]
+{
+    background: #F5F7FA;
+    border: none;
+}
+QLabel[readerText="heading"], QLabel[readerText="detailTitle"]
+{
+    font-weight: 600;
+    font-size: 30px;
+}
+QLabel[readerText="section"]
+{
+    font-weight: 600;
+    font-size: 23px;
+}
+QLabel[readerText="bookTitle"]
+{
+    font-weight: 600;
+    font-size: 16px;
+}
+QLabel[readerText="detailAuthor"]
+{
+    font-size: 18px;
+    color: #52647B;
+}
+QLabel[readerText="secondary"]
+{
+    color: #52647B;
+    font-size: 13px;
+}
+QLabel[readerText="rank"], QLabel[readerText="metric"]
+{
+    color: #284E87;
+    font-size: 26px;
+    font-weight: 600;
+}
+QLabel[readerText="status"]
+{
+    font-weight: 600;
+}
+QLabel[readerText="status"][available="true"]
+{
+    color: #23634F;
+}
+QLabel[readerText="body"]
+{
+    font-size: 15px;
+}
+QFrame[readerDivider="true"]
+{
+    background: #DFE6EF;
+    border: none;
+}
+QPushButton[readerLink="true"]
+{
+    color: #284E87;
+    border: 2px solid transparent;
+    background: transparent;
+    padding: 0 8px;
+    min-height: 30px;
+}
+QPushButton[readerLink="true"]:hover
+{
+    background: #EAF1FB;
+}
+QPushButton[readerLink="true"]:focus
+{
+    border-color: #365E9D;
+}
+QPushButton[readerLink="true"]:disabled
+{
+    color: #52647B;
+    background: transparent;
+}
+QPushButton[readerDisclosure="true"]
+{
+    text-align: left;
+    color: #17263B;
+    font-size: 16px;
+    font-weight: 600;
+    min-height: 38px;
+}
+QPushButton[readerSearchTrigger="true"]
+{
+    background: #FFFFFF;
+    color: #52647B;
+    text-align: left;
+    padding-left: 16px;
+    min-height: 48px;
+}
+QPushButton[readerSearchTrigger="true"]:hover
+{
+    background: #EAF1FB;
+}
+QPushButton[readerCard]
+{
+    border: 2px solid transparent;
+    padding: 0;
+    background: transparent;
+}
+QPushButton[readerCard="cover"]
+{
+    min-height: 290px;
+}
+QPushButton[readerCard="row"]
+{
+    min-height: 104px;
+}
+QPushButton[readerCard]:hover
+{
+    background: #EAF1FB;
+}
+QPushButton[readerCard]:focus
+{
+    border-color: #365E9D;
+}
+QScrollArea[readerPane="true"] QScrollBar:vertical
+{
+    background: #E8EDF4;
+    border: none;
+    border-radius: 4px;
+    width: 8px;
+    margin: 0;
+}
+QScrollArea[readerPane="true"] QScrollBar::handle:vertical
+{
+    background: #A9BEDA;
+    border-radius: 4px;
+    min-height: 32px;
+}
+QScrollArea[readerPane="true"] QScrollBar::add-line:vertical,
+QScrollArea[readerPane="true"] QScrollBar::sub-line:vertical
+{
+    height: 0;
+}

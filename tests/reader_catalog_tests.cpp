@@ -1,0 +1,238 @@
+#include "database.h"
+#include "reader/catalog_data.h"
+#include "reader/catalog_import.h"
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QTimeZone>
+#include <QtTest>
+
+namespace
+{
+using namespace ReaderCatalog;
+
+const auto aliveIsbn = QStringLiteral("9787530215593");
+const auto spaceIsbn = QStringLiteral("9787536692930");
+const auto pythonIsbn = QStringLiteral("9787115428028");
+
+QJsonObject entry(const QString &isbn, const QString &title, const QString &author,
+                  const QString &category, const QString &topic)
+{
+    return {
+        {"external_key", QStringLiteral("isbn-") + isbn}, {"isbn", isbn}, {"title", title},
+        {"author", author}, {"category", category}, {"tags", QJsonArray{topic, "经典", "入门", "通识"}},
+        {"publisher", QStringLiteral("测试出版社")}, {"publication_date", QStringLiteral("2017-06")},
+        {"description", QStringLiteral("馆藏事务测试数据。")}, {"cover_kind", QStringLiteral("placeholder")},
+        {"metadata_source_url", QStringLiteral("https://example.org/bibliography")}
+    };
+}
+
+QJsonArray fixtures()
+{
+    return {
+        entry(aliveIsbn, "活着", "余华", "文学小说", "现实主义"),
+        entry(spaceIsbn, "三体", "刘慈欣", "文学小说", "科幻"),
+        entry(pythonIsbn, "Python编程", "Eric Matthes", "计算机与人工智能", "人工智能")
+    };
+}
+
+bool writeSeed(const QString &path, const QJsonArray &books)
+{
+    QFile file(path);
+    const auto content = QJsonDocument(QJsonObject{{"schema_version", 1}, {"books", books}}).toJson();
+    return file.open(QIODevice::WriteOnly) && file.write(content) == content.size();
+}
+
+bool execute(QSqlDatabase database, const QString &sql)
+{
+    QSqlQuery query(database);
+    if (query.exec(sql))
+    {
+        return true;
+    }
+    qWarning().noquote() << query.lastError().text();
+    return false;
+}
+
+int scalar(QSqlDatabase database, const QString &sql)
+{
+    QSqlQuery query(database);
+    return query.exec(sql) && query.next() ? query.value(0).toInt() : -1;
+}
+
+class LocalDatabase
+{
+public:
+    LocalDatabase() : db(QSqlDatabase::addDatabase("QSQLITE"))
+    {
+        db.setDatabaseName(":memory:");
+    }
+
+    ~LocalDatabase()
+    {
+        db.close();
+        db = {};
+        QSqlDatabase::removeDatabase(QSqlDatabase::defaultConnection);
+    }
+
+    QSqlDatabase db;
+};
+}
+
+class ReaderCatalogTests : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void validateAndImportAtomically()
+    {
+        LocalDatabase database;
+        auto db = database.db;
+        QVERIFY(db.open());
+        QCOMPARE(initializeLocalSchema(db), QString());
+        QVERIFY(execute(db, "INSERT INTO books(id,title,author,total_copies,available_copies) VALUES(50,'活着','余华',3,2)"));
+        QVERIFY(execute(db, "INSERT INTO loans(reader_id,book_id,borrowed_at,due_at) "
+                            "SELECT id,50,'2026-11-01 00:00:00','2026-12-01' FROM readers"));
+        QTemporaryDir directory;
+        const auto path = directory.filePath("books.json");
+
+        auto data = fixtures();
+        data.append(data.first());
+        QVERIFY(writeSeed(path, data));
+        QVERIFY(!validateSeed(path).error.isEmpty());
+        auto broken = fixtures().first().toObject();
+        broken.insert("cover_kind", QStringLiteral("original"));
+        broken.insert("cover_license", QStringLiteral("原创建议封面"));
+        for (const QString cover : {":/reader/covers/../alien.jpg", ":/reader/covers/missing.jpg"})
+        {
+            broken.insert("cover_path", cover);
+            QVERIFY(writeSeed(path, {broken}));
+            QVERIFY(!validateSeed(path).error.isEmpty());
+        }
+
+        QVERIFY(writeSeed(path, fixtures()));
+        const auto preview = importSeed(db, path, true);
+        QVERIFY2(preview.error.isEmpty(), qPrintable(preview.error));
+        QCOMPARE(preview.inserted, 2);
+        QCOMPARE(preview.conflicts.size(), 1);
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM books"), 1);
+
+        QVERIFY(execute(db, "CREATE TRIGGER fail_fixture BEFORE INSERT ON books WHEN NEW.title='Python编程' "
+                            "BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END"));
+        const auto failed = importSeed(db, path);
+        QVERIFY(failed.error.contains("fixture rollback"));
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM books"), 1);
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM reader_book_metadata"), 0);
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM catalog_categories"), 0);
+        QVERIFY(execute(db, "DROP TRIGGER fail_fixture"));
+
+        const auto applied = importSeed(db, path);
+        QVERIFY2(applied.error.isEmpty(), qPrintable(applied.error));
+        QCOMPARE(applied.inserted, 2);
+        QCOMPARE(applied.conflicts.size(), 1);
+        const auto repeated = importSeed(db, path);
+        QVERIFY2(repeated.error.isEmpty(), qPrintable(repeated.error));
+        QCOMPARE(repeated.inserted, 0);
+        QCOMPARE(repeated.unchanged, 2);
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM loans WHERE book_id=50 AND returned_at IS NULL"), 1);
+        QCOMPARE(scalar(db, "SELECT available_copies FROM books WHERE id=50"), 2);
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM books WHERE id<>50 AND total_copies=0"), 2);
+    }
+
+    void searchAndPeriodBoundaries()
+    {
+        LocalDatabase database;
+        auto db = database.db;
+        QVERIFY(db.open());
+        QCOMPARE(initializeLocalSchema(db), QString());
+        QTemporaryDir directory;
+        const auto path = directory.filePath("books.json");
+        QVERIFY(writeSeed(path, fixtures()));
+        const auto imported = importSeed(db, path);
+        QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+
+        Library library(db);
+        QVector<Book> books;
+        for (const QString term : {"978-7-5366-9293-0", "  刘慈欣  ", "三体", "科幻"})
+        {
+            QCOMPARE(library.search(term, books), QString());
+            QCOMPARE(books.size(), 1);
+            QCOMPARE(books.first().isbn, spaceIsbn);
+        }
+        QCOMPARE(library.search("文学小说", books), QString());
+        QCOMPARE(books.size(), 2);
+        QCOMPARE(library.search("％_'无匹配", books), QString());
+        QVERIFY(books.isEmpty());
+        QCOMPARE(library.search("   ", books), QString());
+        QVERIFY(books.isEmpty());
+
+        QCOMPARE(library.recommend("给我找几本 AI 入门书", {}, books), QString());
+        QVERIFY(!books.isEmpty());
+        QCOMPARE(books.first().isbn, pythonIsbn);
+        QCOMPARE(library.recommend("有没有和《三体》类似的小说？", {}, books), QString());
+        QVERIFY(!books.isEmpty());
+        QCOMPARE(books.first().isbn, aliveIsbn);
+        QCOMPARE(library.recommend("《馆藏里没有这本书》还能借吗？", {}, books), QString());
+        QVERIFY(books.isEmpty());
+
+        const auto now = QDateTime(QDate(2026, 12, 9), QTime(1, 0), QTimeZone::UTC);
+        const auto seed = [&](const QString &isbn, const QString &stamp, const QString &returned)
+        {
+            QVERIFY(execute(db, QStringLiteral("INSERT INTO loans(reader_id,book_id,borrowed_at,due_at,returned_at) "
+                                               "SELECT (SELECT id FROM readers LIMIT 1),book_id,'%1','2027-01-01',%2 "
+                                               "FROM reader_book_metadata WHERE isbn='%3'").arg(stamp, returned, isbn)));
+        };
+        seed(aliveIsbn, "2026-12-06T16:00:00.000", "'2026-12-08 18:00:00'");
+        seed(aliveIsbn, "2026-12-06 15:59:59", "NULL");
+        seed(aliveIsbn, "2026-11-08 23:00:00", "NULL");
+        seed(spaceIsbn, "2026-12-09 00:59:59", "NULL");
+        seed(spaceIsbn, "2026-12-09 01:00:00", "NULL");
+        QVERIFY(execute(db, "INSERT INTO loan_renewals(loan_id,renewed_at) VALUES(1,'2026-12-08 00:00:00')"));
+
+        QCOMPARE(library.rank(Period::Week, 0, books, now), QString());
+        QCOMPARE(books.size(), 2);
+        QCOMPARE(books.at(0).isbn, aliveIsbn);
+        QCOMPARE(books.at(0).borrowCount, 1);
+        QCOMPARE(books.at(1).borrowCount, 1);
+        QCOMPARE(library.rank(Period::Month, 0, books, now), QString());
+        QCOMPARE(books.at(0).borrowCount, 2);
+        QCOMPARE(books.at(1).borrowCount, 1);
+        QCOMPARE(library.rank(Period::AllTime, 0, books, now), QString());
+        QCOMPARE(books.at(0).borrowCount, 3);
+        QCOMPARE(books.at(1).borrowCount, 2);
+        Book detail;
+        QCOMPARE(library.detail(books.first().id, detail), QString());
+        QCOMPARE(detail.borrowCount, 3);
+        QVERIFY(!library.detail(9999, detail).isEmpty());
+        QVERIFY(execute(db, "UPDATE books SET is_active=0"));
+        QCOMPARE(library.rank(Period::AllTime, 0, books, now), QString());
+        QVERIFY(books.isEmpty());
+    }
+
+    void demoRepeatKeepsTheSameEvents()
+    {
+        LocalDatabase database;
+        auto db = database.db;
+        QVERIFY(db.open());
+        QCOMPARE(initializeLocalSchema(db), QString());
+        QTemporaryDir directory;
+        const auto path = directory.filePath("books.json");
+        QVERIFY(writeSeed(path, fixtures()));
+        const auto first = seedDemoCatalog(db, path);
+        QVERIFY2(first.isEmpty(), qPrintable(first));
+        const int eventCount = scalar(db, "SELECT COUNT(*) FROM loans");
+        QVERIFY(eventCount > 0);
+        QCOMPARE(seedDemoCatalog(db, path), QString());
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM loans"), eventCount);
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM reader_demo_seed_events"), eventCount);
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM books WHERE available_copies>0"), 3);
+    }
+};
+
+QTEST_GUILESS_MAIN(ReaderCatalogTests)
+#include "reader_catalog_tests.moc"

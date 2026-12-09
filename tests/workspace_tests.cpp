@@ -5,6 +5,8 @@
 #include "accounts/readers.h"
 #include "catalog.h"
 #include "overview/snapshot.h"
+#include "reader/catalog_data.h"
+#include "reader/catalog_import.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -114,22 +116,38 @@ void chooseBook(QWidget &window, qint64 bookId)
         const auto *count = window.findChild<QLabel *>("discoveryCount");
         return QStringLiteral("%1：%2；%3").arg(name, count ? count->text() : QString(), notice ? notice->text() : QString());
     };
-    QTRY_VERIFY2((card = window.findChild<QPushButton *>(name)) && card->isVisible(), qPrintable(diagnostic()));
+    const auto visibleCard = [&]
+    {
+        for (auto *candidate : window.findChildren<QPushButton *>(name))
+        {
+            if (candidate->isVisible())
+            {
+                return candidate;
+            }
+        }
+        return static_cast<QPushButton *>(nullptr);
+    };
+    QTRY_VERIFY2((card = visibleCard()), qPrintable(diagnostic()));
     card->click();
 }
 
 void clickVisible(QWidget &window, const QString &name)
 {
-    const auto matches = window.findChildren<QPushButton *>(name);
-    for (auto *button : matches)
+    const auto active = [&]
     {
-        if (button->isVisible() && button->isEnabled())
+        for (auto *button : window.findChildren<QPushButton *>(name))
         {
-            button->click();
-            return;
+            if (button->isVisible() && button->isEnabled())
+            {
+                return button;
+            }
         }
-    }
-    QFAIL(qPrintable(QStringLiteral("没有可操作的按钮：%1").arg(name)));
+        return static_cast<QPushButton *>(nullptr);
+    };
+    QPushButton *selected = nullptr;
+    const auto message = QStringLiteral("没有可操作的按钮：%1").arg(name);
+    QTRY_VERIFY2((selected = active()), qPrintable(message));
+    selected->click();
 }
 
 bool isActionEnabled(QWidget &window, const QString &name)
@@ -148,7 +166,12 @@ void confirmNextDialog()
         auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
         if (dialog)
         {
-            dialog->button(QMessageBox::Yes)->click();
+            const auto yes = dialog->button(QMessageBox::Yes);
+            const auto ok = dialog->button(QMessageBox::Ok);
+            if (yes || ok)
+            {
+                (yes ? yes : ok)->click();
+            }
         }
     });
 }
@@ -394,45 +417,193 @@ private slots:
         window.resize(1440, 900);
         login(window, samplePassword, samplePassword);
         QTRY_VERIFY(navigation = window.findChild<QListWidget *>("roleNavigation"));
-        QCOMPARE(pageIds(*navigation), (QStringList{"discovery", "loans", "reservations", "profile"}));
+        QCOMPARE(pageIds(*navigation), (QStringList{"discovery", "ranking", "assistant", "loans", "reservations", "profile"}));
         QCOMPARE(navigation->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("discovery"));
         QVERIFY(!window.findChild<QWidget *>("adminOverview"));
         QVERIFY(!window.findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(hidden)));
 
-        auto *category = window.findChild<QComboBox *>("categoryFilter");
-        auto *availableOnly = window.findChild<QCheckBox *>("availableOnly");
-        auto *keyword = window.findChild<QLineEdit *>("searchKeyword");
-        QVERIFY(category && availableOnly && keyword);
+        auto *home = window.findChild<QWidget *>("discoveryHome");
+        QTRY_VERIFY(home && home->isVisible());
+        captureSizes(window, QStringLiteral("旧馆藏兼容-发现"));
+        window.resize(1440, 900);
+        auto *detail = window.findChild<QWidget *>("bookDetail");
+        QVERIFY(detail);
         chooseBook(window, space);
-        QVERIFY(isActionEnabled(window, QStringLiteral("borrowBook")));
-        captureSizes(window, QStringLiteral("读者图书发现"));
-        chooseBook(window, space);
-        QPointer<QDialog> drawer = window.findChild<QDialog *>("discoveryDrawer");
-        QTRY_VERIFY(drawer && drawer->isVisible());
-        QVERIFY(isActionEnabled(window, QStringLiteral("borrowBook")));
-        capture(*drawer, QStringLiteral("读者图书发现-窄窗详情抽屉"));
-        QTest::keyClick(drawer, Qt::Key_Escape);
-        QTRY_VERIFY(!drawer || !drawer->isVisible());
+        QCOMPARE(detail->property("bookId").toLongLong(), space);
+        window.resize(1024, 640);
+        QTRY_VERIFY(isActionEnabled(window, QStringLiteral("borrowBook")));
+        clickVisible(window, QStringLiteral("readerBack"));
+        QTRY_VERIFY(home->isVisible());
 
+        clickVisible(window, QStringLiteral("openAllBooks"));
+        auto *category = window.findChild<QComboBox *>("categoryFilter");
+        auto *sort = window.findChild<QComboBox *>("discoverySort");
+        auto *list = window.findChild<QWidget *>("readerBooks");
+        QVERIFY(category && sort && list && list->isVisible());
         const int literature = category->findText(QStringLiteral("文学"));
         QVERIFY(literature >= 0);
         category->setCurrentIndex(literature);
-        availableOnly->setChecked(true);
-        QTRY_VERIFY(!window.findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(alive)));
-        QVERIFY(!window.findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(code)));
-        QVERIFY(window.findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(space)));
+        sort->setCurrentIndex(2);
+        QVERIFY(!list->findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(alive)));
+        QVERIFY(!list->findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(code)));
+        chooseBook(window, space);
+        clickVisible(window, QStringLiteral("readerBack"));
+        QCOMPARE(category->currentIndex(), literature);
+        clickVisible(window, QStringLiteral("readerBack"));
+        clickVisible(window, QStringLiteral("openReaderSearch"));
+        auto *keyword = window.findChild<QLineEdit *>("searchKeyword");
+        QTRY_VERIFY(keyword && keyword->isVisible() && window.focusWidget() == keyword);
         keyword->setText(QStringLiteral("没有匹配的验收词"));
         QTest::keyClick(keyword, Qt::Key_Return);
         auto *empty = window.findChild<QLabel *>("emptyState");
-        QTRY_VERIFY(empty && empty->isVisible());
-        capture(window, QStringLiteral("读者图书发现-无结果-1024x640"));
-        clickVisible(window, QStringLiteral("resetFilters"));
-        QTRY_VERIFY(window.findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(code)));
+        QTRY_VERIFY(empty && empty->isVisible() && empty->text().contains(QStringLiteral("未找到")));
+        capture(window, QStringLiteral("搜索无结果-1024x640"));
+        clickVisible(window, QStringLiteral("clearSearch"));
         QVERIFY(keyword->text().isEmpty());
-        QVERIFY(!availableOnly->isChecked());
         QVERIFY(goToPage(window, QStringLiteral("profile")));
         auto *profile = window.findChild<QWidget *>("readerProfilePage");
         QVERIFY(profile && profile->isVisible());
+    }
+
+    void readerV2RealCatalogAndSharedRoutes()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        TestDatabase db(directory.filePath(QStringLiteral("reader-v2.db")));
+        QVERIFY(db.connection.open());
+        checkSuccess(initializeLocalSchema(db.connection));
+        checkSuccess(ReaderCatalog::seedDemoCatalog(db.connection, ReaderCatalog::seedPath));
+        QVector<ReaderCatalog::Book> books;
+        ReaderCatalog::Library library(db.connection);
+        checkSuccess(library.list({}, books));
+        QVERIFY(books.size() >= 49 && books.size() <= 51);
+        checkSuccess(library.search(QStringLiteral("三体"), books));
+        QCOMPARE(books.size(), 1);
+        const auto book = books.first();
+        QVERIFY(!book.coverPath.isEmpty() && QFile::exists(book.coverPath));
+
+        LibraryWindow window(directory.path());
+        window.resize(1440, 900);
+        window.show();
+        window.activateWindow();
+        login(window, samplePassword, samplePassword);
+        QTRY_VERIFY(window.findChild<QListWidget *>("roleNavigation"));
+        auto *home = window.findChild<QWidget *>("discoveryHome");
+        QTRY_VERIFY(home && home->isVisible());
+        const auto *featured = home->findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(book.id));
+        QVERIFY(featured);
+        QTRY_VERIFY(featured->height() >= 230);
+        capture(window, QStringLiteral("01-图书发现-1440x900"));
+        window.resize(1280, 800);
+        QTest::qWait(20);
+        QCOMPARE(window.size(), QSize(1280, 800));
+        capture(window, QStringLiteral("02-图书发现-1280x800"));
+        window.resize(1024, 768);
+        QTest::qWait(20);
+        QCOMPARE(window.size(), QSize(1024, 768));
+        capture(window, QStringLiteral("03-图书发现-1024x768"));
+        window.resize(1440, 900);
+
+        chooseBook(window, book.id);
+        auto *detail = window.findChild<QWidget *>("bookDetail");
+        QVERIFY(detail && detail->isVisible());
+        QCOMPARE(detail->property("bookId").toLongLong(), book.id);
+        auto *publication = detail->findChild<QLabel *>("bookPublication");
+        QVERIFY(publication && !publication->isVisible());
+        capture(window, QStringLiteral("04-统一详情-默认"));
+        clickVisible(window, QStringLiteral("expandPublication"));
+        QTRY_VERIFY(publication->isVisible());
+        QVERIFY(publication->text().contains(book.isbn));
+        auto *expand = detail->findChild<QPushButton *>("expandBookDescription");
+        QVERIFY(expand && expand->isVisible());
+        auto *description = detail->findChild<QLabel *>("bookDescription");
+        QVERIFY(description);
+        QVERIFY(description->text().size() < book.description.size());
+        expand->click();
+        QVERIFY(expand->isChecked());
+        QCOMPARE(description->text(), book.description);
+        capture(window, QStringLiteral("05-统一详情-简介和出版信息"));
+        clickVisible(window, QStringLiteral("openRelatedBooks"));
+        auto *related = window.findChild<QWidget *>("readerRelated");
+        QVERIFY(related && related->isVisible());
+        QVERIFY(!related->findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(book.id)));
+        capture(window, QStringLiteral("06-相关图书"));
+        clickVisible(window, QStringLiteral("readerBack"));
+        QCOMPARE(detail->property("bookId").toLongLong(), book.id);
+        clickVisible(window, QStringLiteral("readerBack"));
+
+        clickVisible(window, QStringLiteral("openAllBooks"));
+        capture(window, QStringLiteral("07-全部馆藏"));
+        clickVisible(window, QStringLiteral("readerBack"));
+        clickVisible(window, QStringLiteral("openReaderSearch"));
+        auto *keyword = window.findChild<QLineEdit *>("searchKeyword");
+        QTRY_VERIFY(keyword && keyword->hasFocus());
+        QTest::keyClick(keyword, Qt::Key_Escape);
+        QTRY_VERIFY(home->isVisible());
+        clickVisible(window, QStringLiteral("openReaderSearch"));
+        keyword->setText(QStringLiteral("978-7-5366-9293-0"));
+        QTest::keyClick(keyword, Qt::Key_Return);
+        chooseBook(window, book.id);
+        QCOMPARE(detail->property("bookId").toLongLong(), book.id);
+        clickVisible(window, QStringLiteral("readerBack"));
+        QCOMPARE(keyword->text(), QStringLiteral("978-7-5366-9293-0"));
+        keyword->setText(QStringLiteral("人工智能"));
+        QTest::keyClick(keyword, Qt::Key_Return);
+        capture(window, QStringLiteral("08-馆藏搜索"));
+        keyword->setText(QStringLiteral("想找人工智能入门书"));
+        clickVisible(window, QStringLiteral("naturalSearch"));
+        QTRY_VERIFY(window.findChild<QLabel *>("emptyState")->text().contains(QStringLiteral("本地")));
+        auto *searchPane = window.findChild<QWidget *>("readerSearch");
+        QVERIFY(searchPane && searchPane->isVisible());
+        const auto searchButtons = searchPane->findChildren<QPushButton *>();
+        QVERIFY(std::any_of(searchButtons.cbegin(), searchButtons.cend(), [](QPushButton *button)
+        {
+            return button->objectName().startsWith(QStringLiteral("discoveryBook_"));
+        }));
+
+        QVERIFY(goToPage(window, QStringLiteral("ranking")));
+        auto *range = window.findChild<QComboBox *>("rankingPeriod");
+        QVERIFY(range && range->isVisible());
+        capture(window, QStringLiteral("09-本周榜单"));
+        range->setCurrentIndex(2);
+        clickVisible(window, QStringLiteral("rankingBook_%1").arg(book.id));
+        QCOMPARE(detail->property("bookId").toLongLong(), book.id);
+        clickVisible(window, QStringLiteral("readerBack"));
+        QVERIFY(range->isVisible() && range->currentIndex() == 2);
+
+        QVERIFY(goToPage(window, QStringLiteral("assistant")));
+        auto *input = window.findChild<QLineEdit *>("assistantInput");
+        QVERIFY(input && input->isVisible());
+        capture(window, QStringLiteral("10-AI馆长-入口"));
+        input->setText(QStringLiteral("《三体》当前可借吗？"));
+        QTest::keyClick(input, Qt::Key_Return);
+        QPushButton *recommendation = nullptr;
+        QTRY_VERIFY((recommendation = window.findChild<QPushButton *>("assistantBook")));
+        QCOMPARE(recommendation->property("bookId").toLongLong(), book.id);
+        capture(window, QStringLiteral("11-AI馆长-馆藏结果"));
+        recommendation->click();
+        QCOMPARE(detail->property("bookId").toLongLong(), book.id);
+
+        QTimer::singleShot(0, [&window]
+        {
+            auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            QVERIFY(dialog && dialog->button(QMessageBox::Ok));
+            capture(*dialog, QStringLiteral("12-借阅确认"));
+            dialog->button(QMessageBox::Ok)->click();
+        });
+        clickVisible(window, QStringLiteral("borrowBook"));
+        QCOMPARE(availableCopies(db.connection, book.id), book.available - 1);
+        checkOverview(window, QStringLiteral("detailBorrowCount"), QString::number(book.borrowCount + 1));
+        checkOverview(window, QStringLiteral("detailAvailableCount"), QString::number(book.available - 1));
+        QVERIFY(goToPage(window, QStringLiteral("loans")));
+        auto *loans = window.findChild<QTableView *>("loanTable");
+        QVERIFY(loans && loans->isVisible());
+        loans->selectRow(0);
+        confirmNextDialog();
+        clickVisible(window, QStringLiteral("returnLoan"));
+        QCOMPARE(availableCopies(db.connection, book.id), book.available);
+        checkSuccess(library.detail(book.id, books[0]));
+        QCOMPARE(books[0].borrowCount, book.borrowCount + 1);
     }
 
     void twoReaderReservationRelay()
@@ -454,6 +625,7 @@ private slots:
             login(window, samplePassword, samplePassword);
             QTRY_VERIFY(window.findChild<QListWidget *>("roleNavigation"));
             chooseBook(window, bookId);
+            confirmNextDialog();
             clickVisible(window, QStringLiteral("borrowBook"));
             QCOMPARE(availableCopies(db.connection, bookId), 0);
             QVERIFY(goToPage(window, QStringLiteral("loans")));

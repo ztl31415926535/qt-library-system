@@ -146,7 +146,7 @@ QString initializeLocalSchema(QSqlDatabase database)
     return migrateLoansForeignKey(database);
 }
 
-QString initializeLocalDatabase(const QString &isolatedDirectory)
+QString initializeLocalDatabase(const QString &isolatedDirectory, bool seedExampleBooks)
 {
     const QString directory = isolatedDirectory.isEmpty()
         ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : isolatedDirectory;
@@ -168,17 +168,44 @@ QString initializeLocalDatabase(const QString &isolatedDirectory)
     {
         database.close();
     }
-    if (error.isEmpty() && fresh) {
-        if (!database.transaction()) return database.lastError().text();
+    if (error.isEmpty() && fresh)
+    {
+        if (!database.transaction())
+        {
+            return database.lastError().text();
+        }
         QSqlQuery seed(database);
-        const QStringList statements = {
-            QStringLiteral("INSERT INTO catalog_categories VALUES('文学'),('计算机'),('历史')"),
-            QStringLiteral("INSERT INTO books(title,author,category,total_copies,available_copies) VALUES('活着','余华','文学',1,1),('三体','刘慈欣','文学',3,3),('C++ Primer','Stanley B. Lippman','计算机',5,5),('明朝那些事儿','当年明月','历史',2,2)"),
-            QStringLiteral("INSERT INTO users(username,display_name,password_hash,role) SELECT 'reader2','演示读者乙',password_hash,'reader' FROM users WHERE username='123456'"),
-            QStringLiteral("INSERT INTO readers(user_id,card_no,full_name,contact) SELECT id,'0002',display_name,'' FROM users WHERE username='reader2'")
-        };
-        for (const auto &s : statements) if (!seed.exec(s)) { const auto e=seed.lastError().text(); database.rollback(); return e; }
-        if (!database.commit()) { database.rollback(); return database.lastError().text(); }
+        QStringList statements;
+        if (seedExampleBooks)
+        {
+            statements.append({
+                QStringLiteral("INSERT INTO catalog_categories VALUES('文学'),('计算机'),('历史')"),
+                QStringLiteral("INSERT INTO books(title,author,category,total_copies,available_copies) "
+                               "VALUES('活着','余华','文学',1,1),('三体','刘慈欣','文学',3,3),"
+                               "('C++ Primer','Stanley B. Lippman','计算机',5,5),('明朝那些事儿','当年明月','历史',2,2)")
+            });
+        }
+        statements.append({
+            QStringLiteral("INSERT INTO users(username,display_name,password_hash,role) "
+                           "SELECT 'reader2','演示读者乙',password_hash,'reader' FROM users WHERE username='123456'"),
+            QStringLiteral("INSERT INTO readers(user_id,card_no,full_name,contact) "
+                           "SELECT id,'0002',display_name,'' FROM users WHERE username='reader2'")
+        });
+        for (const auto &statement : statements)
+        {
+            if (!seed.exec(statement))
+            {
+                const auto failure = seed.lastError().text();
+                database.rollback();
+                return failure;
+            }
+        }
+        if (!database.commit())
+        {
+            const auto failure = database.lastError().text();
+            database.rollback();
+            return failure;
+        }
     }
     return error;
 }

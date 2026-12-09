@@ -45,6 +45,11 @@ QString listLoans(QSqlDatabase database, const Session &session, QVector<LoanRec
     return {};
 }
 
+QDate initialDueDate()
+{
+    return businessDate().addDays(30);
+}
+
 QString borrowBook(QSqlDatabase database, const Session &session, qint64 bookId, qint64 reservationId)
 {
     if (const auto error = validateReader(database, session); !error.isEmpty())
@@ -107,7 +112,7 @@ QString borrowBook(QSqlDatabase database, const Session &session, qint64 bookId,
         return QStringLiteral("当前没有可领取的预约或可借库存，请刷新后重试。");
     }
     if (!execute(query, QStringLiteral("INSERT INTO loans (reader_id, book_id, borrowed_at, due_at) "
-                                     "VALUES (?, ?, UTC_TIMESTAMP(3), ?)"), {reader, bookId, businessDate().addDays(30)}))
+                                     "VALUES (?, ?, UTC_TIMESTAMP(3), ?)"), {reader, bookId, initialDueDate()}))
     {
         return databaseError;
     }

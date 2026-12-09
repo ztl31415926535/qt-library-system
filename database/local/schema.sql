@@ -81,3 +81,15 @@ CREATE TABLE IF NOT EXISTS reservations (
  CHECK(status <> 'ready' OR expires_at IS NOT NULL));
 CREATE INDEX IF NOT EXISTS idx_reservation_queue ON reservations(book_id,status,requested_at,id);
 CREATE TABLE IF NOT EXISTS loan_renewals (loan_id INTEGER PRIMARY KEY REFERENCES loans(id), renewed_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS reader_book_metadata (
+    book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+    isbn TEXT NOT NULL UNIQUE,
+    publisher TEXT NOT NULL,
+    publication_date TEXT NOT NULL,
+    description TEXT NOT NULL,
+    cover_path TEXT NOT NULL,
+    cover_kind TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    tags_json TEXT NOT NULL
+);

@@ -5,9 +5,36 @@
 **按成员看代码：**[四人代码分工与答辩导览](docs/defense-guide.md)。1 号 `src/accounts/`，2 号 `src/catalog/`，3 号 `src/loans/`，4 号 `src/services/`；公共借阅/预约工具位于 `src/shared/`。每个目录有简短的 README。
 
 
+## 读者端第二阶段
+
+图书发现页显示精选图书和本周热门。搜索、全量馆藏、借阅榜单及 AI 馆长均有独立入口，图书卡片统一进入详情。详情按需展开简介、出版信息与分类标签，并沿用现有借阅确认和预约流程。本周按北京时间周一零时起算，近 30 天按当前时刻向前滚动。榜单由借阅流水计算，归还后保留历史次数，续借不增加次数。
+
+### 体验完整馆藏
+
+使用下节的 Qt 6 / CMake 构建步骤，启动 `qt-library-system --demo` 并以读者 `123456 / 123456` 登录。演示模式使用隔离的临时 SQLite 库，载入[书目清单](database/reader-books.json)及本地封面。馆藏数量与历史流水为合成演示数据，退出后清除。原创展示图标有来源类型，对应出版社封面许可随清单记录。
+
+### 持久库导入
+
+普通启动沿用已有数据库和四本旧版示例。完整 SQLite 库自动补建书目扩展表。导入前关闭应用，通过 SQLite 的备份命令保存当前库，并优先在副本上核对导入结果。
+
+```sh
+sqlite3 /path/to/library-complete.db ".backup '/path/to/library-before-import.db'"
+./build/catalog-import --validate-only
+./build/catalog-import --sqlite /path/to/library-complete.db --dry-run
+./build/catalog-import --sqlite /path/to/library-complete.db --apply
+```
+
+导入按已校验的 ISBN 判重。同名同作者的旧书目若缺少 ISBN，会作为版本冲突列出，待管理员确认版次。新增记录初始为 0 册，管理员按实际持有量入库；库存、借阅和账号记录由原业务维护。发现问题时，关闭应用并在独立目录验证备份的库，再按团队恢复流程替换主库。
+
+共享 MySQL 库使用 [reader-book-metadata.sql](database/mysql/reader-book-metadata.sql) 增量建表。部署者备份数据库后执行迁移，并通过 `QT_LIBRARY_CONFIG` 连接。将上述 `--sqlite <文件>` 换为 `--mysql` 即可预览或导入。书目扩展表缺失时，应用可以浏览原有馆藏。Windows 和共享 MySQL 环境仍需项目组实机验收。
+
+### AI 馆长
+
+配置 `QT_LIBRARY_AI_BASE_URL`、`QT_LIBRARY_AI_MODEL` 和 `QT_LIBRARY_AI_API_KEY` 可连接支持 JSON 输出的 OpenAI 兼容接口。地址可为 HTTPS 的 API 前缀或完整 `/chat/completions` 地址，HTTP 仅限本机回环测试。服务未配置、超时或返回无效数据时，仍可使用本地书名、关键词及标签匹配。对话历史随当前登录会话保留，借还、库存、统计与模型服务独立。
+
 ## Libra P0
 
-管理员登录后进入「总览」，查看上架馆藏总册数、未归还册数、近 30 日有借阅的读者、逾期及三天内到期的册数，并可从最近借阅和分类洞察进入后台记录。读者进入「图书发现」，可以按关键词、分类和可借状态浏览书目，从详情办理借阅或预约。「借阅管理」下设「借阅记录」和「逾期查询」。
+管理员登录后进入「总览」，查看上架馆藏总册数、未归还册数、近 30 日有借阅的读者、逾期及三天内到期的册数，并可从最近借阅和分类洞察进入后台记录。读者可从「全部馆藏」按分类与可借状态浏览书目，或从独立搜索页按关键词查找，从详情办理借阅或预约。「借阅管理」下设「借阅记录」和「逾期查询」。
 
 使用 Qt 6、C++17 和 CMake 构建。将 `Qt6_DIR` 或 `CMAKE_PREFIX_PATH` 指向本机 Qt 安装后执行：
 

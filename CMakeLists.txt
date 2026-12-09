@@ -8,6 +8,22 @@ target_compile_features(catalog-core PUBLIC cxx_std_17)
 target_link_libraries(catalog-core PUBLIC Qt6::Sql)
 target_include_directories(catalog-core PUBLIC src/catalog)
 
+add_library(reader-seed STATIC src/reader/catalog_import.cpp)
+target_compile_features(reader-seed PUBLIC cxx_std_17)
+target_link_libraries(reader-seed PUBLIC Qt6::Gui Qt6::Sql)
+
+set(reader_manifest "${CMAKE_CURRENT_SOURCE_DIR}/database/reader-books.json")
+file(GLOB reader_covers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/reader/covers/*.jpg")
+set_source_files_properties("${reader_manifest}" PROPERTIES QT_RESOURCE_ALIAS "books.json")
+foreach(cover IN LISTS reader_covers)
+    get_filename_component(cover_name "${cover}" NAME)
+    set_source_files_properties("${cover}" PROPERTIES QT_RESOURCE_ALIAS "covers/${cover_name}")
+endforeach()
+qt_add_resources(reader-seed reader_dataset PREFIX "/reader" FILES "${reader_manifest}" ${reader_covers})
+
+add_executable(catalog-import src/reader/import_main.cpp src/database.cpp src/localdatabase.cpp)
+target_link_libraries(catalog-import PRIVATE reader-seed)
+
 add_executable(qt-library-system
     src/main.cpp
     src/localdatabase.cpp
@@ -25,6 +41,11 @@ add_executable(qt-library-system
     src/accounts/page.cpp
     src/catalog/page.cpp
     src/catalog/discovery.cpp
+    src/reader/catalog_data.cpp
+    src/reader/book_card.cpp
+    src/reader/book_detail.cpp
+    src/reader/reader_model.cpp
+    src/reader/assistant.cpp
     src/overview/overview.cpp
     src/overview/snapshot.cpp
     src/catalog/dialogs.cpp
@@ -45,11 +66,13 @@ add_executable(qt-library-system
 )
 
 target_compile_features(qt-library-system PRIVATE cxx_std_17)
-target_link_libraries(qt-library-system PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network catalog-core)
+target_link_libraries(qt-library-system PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network catalog-core reader-seed)
 
 if(MSVC)
     target_compile_options(qt-library-system PRIVATE /utf-8)
     target_compile_options(catalog-core PRIVATE /utf-8)
+    target_compile_options(reader-seed PRIVATE /utf-8)
+    target_compile_options(catalog-import PRIVATE /utf-8)
 endif()
 
 qt_add_resources(qt-library-system library_schema
@@ -67,7 +90,7 @@ if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     add_executable(catalog-tests tests/catalog_tests.cpp src/database.cpp src/localdatabase.cpp src/catalog/page.cpp src/catalog/dialogs.cpp)
     set_target_properties(catalog-tests PROPERTIES AUTOMOC ON)
-    target_link_libraries(catalog-tests PRIVATE catalog-core Qt6::Widgets Qt6::Test)
+    target_link_libraries(catalog-tests PRIVATE catalog-core reader-seed Qt6::Widgets Qt6::Test)
     target_include_directories(catalog-tests PRIVATE src)
     if(MSVC)
         target_compile_options(catalog-tests PRIVATE /utf-8)
@@ -95,11 +118,33 @@ if(BUILD_TESTING)
     list(REMOVE_ITEM workspace_sources src/main.cpp)
     add_executable(workspace-tests tests/workspace_tests.cpp ${workspace_sources})
     target_include_directories(workspace-tests PRIVATE src)
-    target_link_libraries(workspace-tests PRIVATE catalog-core Qt6::Widgets Qt6::Network Qt6::Test)
+    target_link_libraries(workspace-tests PRIVATE catalog-core reader-seed Qt6::Widgets Qt6::Network Qt6::Test)
     set_target_properties(workspace-tests PROPERTIES AUTOMOC ON)
     if(MSVC)
         target_compile_options(workspace-tests PRIVATE /utf-8)
     endif()
     add_test(NAME workspace COMMAND workspace-tests -platform offscreen -o workspace-test-results.txt,txt)
     set_tests_properties(workspace PROPERTIES TIMEOUT 60)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(reader-catalog-tests tests/reader_catalog_tests.cpp
+        src/localdatabase.cpp src/reader/catalog_data.cpp src/shared/circulation_support.cpp src/accounts/authentication.cpp)
+    target_include_directories(reader-catalog-tests PRIVATE src)
+    target_link_libraries(reader-catalog-tests PRIVATE reader-seed Qt6::Network Qt6::Test)
+    set_target_properties(reader-catalog-tests PROPERTIES AUTOMOC ON)
+    qt_add_resources(reader-catalog-tests reader_test_schema PREFIX "/" FILES database/local/schema.sql)
+    add_test(NAME reader-catalog COMMAND reader-catalog-tests -o reader-catalog-test-results.txt,txt)
+
+    add_executable(reader-model-tests tests/reader_model_tests.cpp src/reader/reader_model.cpp)
+    target_compile_features(reader-model-tests PRIVATE cxx_std_17)
+    target_include_directories(reader-model-tests PRIVATE src)
+    target_link_libraries(reader-model-tests PRIVATE Qt6::Sql Qt6::Network Qt6::Test)
+    set_target_properties(reader-model-tests PROPERTIES AUTOMOC ON)
+    add_test(NAME reader-model COMMAND reader-model-tests -o reader-model-test-results.txt,txt)
+    if(MSVC)
+        target_compile_options(reader-catalog-tests PRIVATE /utf-8)
+        target_compile_options(reader-model-tests PRIVATE /utf-8)
+    endif()
+    set_tests_properties(reader-catalog reader-model PROPERTIES TIMEOUT 45)
 endif()
