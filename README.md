@@ -1,5 +1,7 @@
 # Libra 智慧图书馆
 
+**最新四人分工：**[四人收尾分工与接口约定](docs/team-workplan-and-interfaces.md)，说明各人任务、功能接口、公共文件归属及联调验收。新增事项按计划实施，已有功能不重复开发。
+
 **组员接下来怎么做：**[协作与验收指导书](docs/team-next-steps.md)，包含运行步骤、每人任务、材料清单、Git 提交和全组联调安排。
 
 **按成员看代码：**[四人代码分工与答辩导览](docs/defense-guide.md)。1 号 `src/accounts/`，2 号 `src/catalog/`，3 号 `src/loans/`，4 号 `src/services/`；公共借阅/预约工具位于 `src/shared/`。每个目录有简短的 README。
