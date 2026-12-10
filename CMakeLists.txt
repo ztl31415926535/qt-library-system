@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(QtLibrarySystem LANGUAGES CXX)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Sql Network)
+set(local_schema database/local/schema.sql database/local/reader-book-favorites.sql)
 
 add_library(catalog-core src/catalog/catalog.h src/catalog/repository.cpp src/catalog/service.cpp)
 target_compile_features(catalog-core PUBLIC cxx_std_17)
@@ -44,6 +45,8 @@ add_executable(qt-library-system
     src/reader/catalog_data.cpp
     src/reader/book_card.cpp
     src/reader/book_detail.cpp
+    src/reader/favorites.cpp
+    src/reader/bookshelf.cpp
     src/reader/reader_model.cpp
     src/reader/assistant.cpp
     src/overview/overview.cpp
@@ -59,6 +62,9 @@ add_executable(qt-library-system
     src/services/page.cpp
     src/services/page.h
     src/services/service.cpp
+    src/services/reader_events.cpp
+    src/services/demo_reader_events.cpp
+    src/services/reader_event_pages.cpp
     src/services/service.h
     src/shared/circulation_types.h
     src/shared/circulation_support.h
@@ -77,7 +83,7 @@ endif()
 
 qt_add_resources(qt-library-system library_schema
     PREFIX "/"
-    FILES database/schema.sql database/local/schema.sql
+    FILES database/schema.sql ${local_schema}
 )
 
 qt_add_resources(qt-library-system library_styles
@@ -110,10 +116,11 @@ if(BUILD_TESTING)
         if(MSVC)
             target_compile_options(${suite}-tests PRIVATE /utf-8)
         endif()
-        qt_add_resources(${suite}-tests ${suite}_schema PREFIX "/" FILES database/local/schema.sql)
+        qt_add_resources(${suite}-tests ${suite}_schema PREFIX "/" FILES ${local_schema})
         add_test(NAME ${suite} COMMAND ${suite}-tests -platform offscreen -o ${suite}-test-results.txt,txt)
         set_tests_properties(${suite} PROPERTIES TIMEOUT 120)
     endforeach()
+    target_sources(integration-tests PRIVATE src/services/reader_events.cpp)
     get_target_property(workspace_sources qt-library-system SOURCES)
     list(REMOVE_ITEM workspace_sources src/main.cpp)
     add_executable(workspace-tests tests/workspace_tests.cpp ${workspace_sources})
@@ -129,11 +136,11 @@ endif()
 
 if(BUILD_TESTING)
     add_executable(reader-catalog-tests tests/reader_catalog_tests.cpp
-        src/localdatabase.cpp src/reader/catalog_data.cpp src/shared/circulation_support.cpp src/accounts/authentication.cpp)
+        src/localdatabase.cpp src/reader/catalog_data.cpp src/reader/favorites.cpp src/shared/circulation_support.cpp src/accounts/authentication.cpp)
     target_include_directories(reader-catalog-tests PRIVATE src)
-    target_link_libraries(reader-catalog-tests PRIVATE reader-seed Qt6::Network Qt6::Test)
+    target_link_libraries(reader-catalog-tests PRIVATE reader-seed Qt6::Network Qt6::Test catalog-core)
     set_target_properties(reader-catalog-tests PROPERTIES AUTOMOC ON)
-    qt_add_resources(reader-catalog-tests reader_test_schema PREFIX "/" FILES database/local/schema.sql)
+    qt_add_resources(reader-catalog-tests reader_test_schema PREFIX "/" FILES ${local_schema})
     add_test(NAME reader-catalog COMMAND reader-catalog-tests -o reader-catalog-test-results.txt,txt)
 
     add_executable(reader-model-tests tests/reader_model_tests.cpp src/reader/reader_model.cpp)

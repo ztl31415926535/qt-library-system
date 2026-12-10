@@ -11,6 +11,8 @@ struct CatalogActions
     std::function<QString()> synchronizeStock;
     std::function<QString(qint64)> borrow;
     std::function<QString(qint64)> reserve;
+    std::function<QString(qint64, bool&)> isFavorite;
+    std::function<QString(qint64, bool)> setFavorite;
 };
 
 QWidget *createAccountsPage();

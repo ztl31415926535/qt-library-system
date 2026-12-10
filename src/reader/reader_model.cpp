@@ -268,13 +268,14 @@ void Model::recommendThemes(const QString &query, const QVector<ReaderCatalog::B
     QJsonArray data;
     for (const auto &book : candidates.mid(0, 5))
     {
-        allowed.insert(book.id, book.tags);
+        const auto sentTags = book.tags.mid(0, 8);
+        allowed.insert(book.id, sentTags);
         data.append(QJsonObject
         {
             {QStringLiteral("book_id"), QString::number(book.id)},
             {QStringLiteral("title"), book.title.left(120)},
             {QStringLiteral("category"), book.category.left(80)},
-            {QStringLiteral("themes"), QJsonArray::fromStringList(book.tags.mid(0, 8))}
+            {QStringLiteral("themes"), QJsonArray::fromStringList(sentTags)}
         });
     }
 

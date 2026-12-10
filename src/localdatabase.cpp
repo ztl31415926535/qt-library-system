@@ -113,7 +113,13 @@ QString initializeLocalSchema(QSqlDatabase database)
     {
         return schema.errorString();
     }
-    const QStringList statements = QString::fromUtf8(schema.readAll()).split(QLatin1Char(';'));
+    QFile favorites(QStringLiteral(":/database/local/reader-book-favorites.sql"));
+    if (!favorites.open(QIODevice::ReadOnly))
+    {
+        return favorites.errorString();
+    }
+    const QStringList statements = QString::fromUtf8(schema.readAll() + '\n' + favorites.readAll())
+                                       .split(QLatin1Char(';'));
 
     QSqlQuery query(database);
     if (!query.exec(QStringLiteral("PRAGMA foreign_keys = ON"))

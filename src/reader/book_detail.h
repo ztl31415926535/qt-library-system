@@ -26,6 +26,9 @@ private:
     void showPublication();
     void showDescription();
     void submit(bool isBorrow);
+    void submitFavorite();
+    QString refreshFavorite();
+    void showFavoriteState(bool saved);
     void showNotice(const QString &message, const char *tone);
 
     QSqlDatabase database;
@@ -36,6 +39,7 @@ private:
     ReaderCatalog::Book book;
     qint64 id = 0;
     bool submitting = false;
+    bool favoriteState = false;
     QWidget *content;
     BookCover *cover;
     QLabel *title;
@@ -55,6 +59,7 @@ private:
     QPushButton *borrow;
     QPushButton *reserve;
     QPushButton *myReservations;
+    QPushButton *favorite;
     QPushButton *source;
     QPushButton *retry;
 };

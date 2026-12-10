@@ -154,6 +154,8 @@ BookDetail::BookDetail(QSqlDatabase database, const Accounts::Session &session, 
         button->setMinimumWidth(132);
         identity->addWidget(button, 0, Qt::AlignLeft);
     }
+    favorite = detailButton(QStringLiteral("加入书架"), "favoriteBook");
+    identity->addWidget(favorite, 0, Qt::AlignLeft);
     identity->addStretch();
     hero->addLayout(identity, 1);
     layout->addLayout(hero);
@@ -241,6 +243,7 @@ BookDetail::BookDetail(QSqlDatabase database, const Accounts::Session &session, 
                 submit(false);
             });
     connect(myReservations, &QPushButton::clicked, this, std::move(openReservations));
+    connect(favorite, &QPushButton::clicked, this, &BookDetail::submitFavorite);
     connect(retry, &QPushButton::clicked, this,
             [this]
             {
@@ -311,11 +314,72 @@ void BookDetail::refresh()
     borrow->setEnabled(!submitting);
     reserve->setEnabled(!submitting);
     myReservations->setEnabled(!submitting);
+    const auto favoriteError = refreshFavorite();
+    if (!favoriteError.isEmpty())
+    {
+        if (!error.isEmpty())
+        {
+            error += QLatin1Char('\n');
+        }
+        error += favoriteError;
+    }
     retry->setVisible(!error.isEmpty());
     if (!error.isEmpty())
     {
         showNotice(error, "error");
     }
+}
+
+QString BookDetail::refreshFavorite()
+{
+    const bool connected = actions.isFavorite && actions.setFavorite;
+    favorite->setVisible(connected);
+    if (!connected)
+    {
+        favorite->setEnabled(false);
+        return {};
+    }
+
+    bool saved = false;
+    const auto error = actions.isFavorite(id, saved);
+    favorite->setToolTip(error);
+    if (!error.isEmpty())
+    {
+        favorite->setEnabled(false);
+        favorite->setText(QStringLiteral("书架状态暂不可用"));
+        return error;
+    }
+    showFavoriteState(saved);
+    return {};
+}
+
+void BookDetail::showFavoriteState(bool saved)
+{
+    favoriteState = saved;
+    favorite->setEnabled(!submitting);
+    favorite->setText(saved ? QStringLiteral("移出书架") : QStringLiteral("加入书架"));
+}
+
+void BookDetail::submitFavorite()
+{
+    if (submitting || !actions.setFavorite || !favorite->isEnabled())
+    {
+        return;
+    }
+    submitting = true;
+    favorite->setEnabled(false);
+    const bool desired = !favoriteState;
+    const auto error = actions.setFavorite(id, desired);
+    submitting = false;
+    if (!error.isEmpty())
+    {
+        favorite->setEnabled(true);
+        retry->show();
+        showNotice(error, "error");
+        return;
+    }
+    showFavoriteState(desired);
+    showNotice(desired ? QStringLiteral("已加入书架。") : QStringLiteral("已移出书架。"), "success");
 }
 
 void BookDetail::showPublication()

@@ -7,5 +7,7 @@ class QWidget;
 
 namespace ReaderAssistant
 {
-QWidget *createPage(QSqlDatabase database, std::function<void(qint64)> openBookDetail, QWidget *parent = nullptr);
+QWidget *createPage(QSqlDatabase database, std::function<void(qint64)> openBookDetail,
+                    std::function<QString()> synchronizeStock = {}, QWidget *parent = nullptr);
+void showThemes(QWidget *assistantPage);
 }

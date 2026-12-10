@@ -1,6 +1,7 @@
 #include "database.h"
 #include "reader/catalog_data.h"
 #include "reader/catalog_import.h"
+#include "reader/favorites.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -89,6 +90,89 @@ class ReaderCatalogTests : public QObject
     Q_OBJECT
 
 private slots:
+    void favoritesAreIdempotentAndIsolated()
+    {
+        using namespace ReaderFavorites;
+        QTemporaryDir storage;
+        QVERIFY(storage.isValid());
+        LocalDatabase database;
+        auto db = database.db;
+        db.setDatabaseName(storage.filePath(QStringLiteral("favorites.db")));
+        QVERIFY(db.open());
+        QCOMPARE(initializeLocalSchema(db), QString());
+        QVERIFY(execute(db, "INSERT INTO users(id,username,display_name,password_hash,role) VALUES"
+                            "(41,'fixture-a','A','unused','reader'),(42,'fixture-b','B','unused','reader')"));
+        QVERIFY(execute(db, "INSERT INTO readers(id,user_id,card_no,full_name) VALUES"
+                            "(141,41,'A','A'),(142,42,'B','B')"));
+        QVERIFY(execute(db, "INSERT INTO books(id,title,author,total_copies,available_copies) VALUES"
+                            "(51,'甲书','甲',3,2),(52,'乙书','乙',1,1)"));
+        const Accounts::Session a{41, Accounts::Role::Reader, 141, QStringLiteral("A")};
+        const Accounts::Session b{42, Accounts::Role::Reader, 142, QStringLiteral("B")};
+        const Accounts::Session forged{41, Accounts::Role::Reader, 142, QStringLiteral("A")};
+        const Accounts::Session admin{1, Accounts::Role::Admin, std::nullopt, QStringLiteral("管理员")};
+
+        bool state = true;
+        QCOMPARE(queryFavoriteState(db, a, 51, state), QString());
+        QVERIFY(!state);
+        QCOMPARE(setFavorite(db, a, 51, true), QString());
+        QCOMPARE(setFavorite(db, a, 51, true), QString());
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM reader_book_favorites"), 1);
+        QCOMPARE(queryFavoriteState(db, a, 51, state), QString());
+        QVERIFY(state);
+        QCOMPARE(queryFavoriteState(db, b, 51, state), QString());
+        QVERIFY(!state);
+        QVERIFY(!queryFavoriteState(db, forged, 51, state).isEmpty());
+        QVERIFY(!setFavorite(db, forged, 51, false).isEmpty());
+        QVERIFY(!setFavorite(db, admin, 51, true).isEmpty());
+        QVERIFY(!setFavorite(db, a, 9999, true).isEmpty());
+        QCOMPARE(setFavorite(db, b, 52, true), QString());
+        QCOMPARE(setFavorite(db, a, 52, true), QString());
+
+        QVector<FavoriteBook> books;
+        QCOMPARE(queryFavorites(db, b, books), QString());
+        QCOMPARE(books.size(), 1);
+        QCOMPARE(books.first().book.id, 52);
+        QCOMPARE(queryFavorites(db, a, books), QString());
+        QCOMPARE(books.size(), 2);
+        QCOMPARE(books.first().book.id, 52);
+        QVERIFY(books.first().createdAtUtc.isValid());
+        QCOMPARE(books.first().createdAtUtc.timeSpec(), Qt::UTC);
+
+        QVERIFY(execute(db, "UPDATE books SET is_active=0 WHERE id=51"));
+        QCOMPARE(initializeLocalSchema(db), QString());
+        QCOMPARE(queryFavorites(db, a, books), QString());
+        QCOMPARE(books.size(), 2);
+        QCOMPARE(books.last().book.id, 51);
+        QVERIFY(!books.last().book.active);
+        QCOMPARE(setFavorite(db, a, 51, true), QString());
+        QVERIFY(!setFavorite(db, b, 51, true).isEmpty());
+
+        QVERIFY(execute(db, "CREATE TRIGGER fail_remove BEFORE DELETE ON reader_book_favorites "
+                            "BEGIN SELECT RAISE(ABORT, 'fixture delete failed'); END"));
+        QVERIFY(!setFavorite(db, a, 51, false).isEmpty());
+        QCOMPARE(queryFavoriteState(db, a, 51, state), QString());
+        QVERIFY(state);
+        QVERIFY(execute(db, "DROP TRIGGER fail_remove"));
+        QCOMPARE(setFavorite(db, a, 51, false), QString());
+        QCOMPARE(setFavorite(db, a, 51, false), QString());
+        QCOMPARE(setFavorite(db, a, 52, false), QString());
+        QCOMPARE(queryFavorites(db, a, books), QString());
+        QVERIFY(books.isEmpty());
+        QCOMPARE(queryFavorites(db, b, books), QString());
+        QCOMPARE(books.size(), 1);
+        QCOMPARE(scalar(db, "SELECT available_copies FROM books WHERE id=51"), 2);
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM loans"), 0);
+        QCOMPARE(scalar(db, "SELECT COUNT(*) FROM reservations"), 0);
+
+        db.close();
+        QVERIFY(!queryFavorites(db, b, books).isEmpty());
+        QVERIFY(books.isEmpty());
+        QVERIFY(db.open());
+        QCOMPARE(queryFavorites(db, b, books), QString());
+        QCOMPARE(books.size(), 1);
+        QCOMPARE(books.first().book.id, 52);
+    }
+
     void validateAndImportAtomically()
     {
         LocalDatabase database;

@@ -1158,6 +1158,116 @@
       "cover_license": "项目自制展示封面，未使用出版社封面素材",
       "cover_kind": "original",
       "verified_at": "2026-12-09"
+    },
+    {
+      "external_key": "isbn-9780321714114",
+      "title": "C++ Primer, 5th Edition",
+      "author": "Stanley B. Lippman、Josée Lajoie、Barbara E. Moo",
+      "isbn": "9780321714114",
+      "publisher": "Addison-Wesley Professional",
+      "publication_date": "2012-08-06",
+      "category": "计算机",
+      "tags": [
+        "C++",
+        "程序设计",
+        "标准库",
+        "编程入门"
+      ],
+      "description": "从语言基础与标准库入手，逐步讲解类、容器、泛型和动态内存。",
+      "cover_path": "",
+      "metadata_source_url": "https://www.informit.com/store/c-plus-plus-primer-9780321714114",
+      "cover_source_url": "",
+      "cover_license": "",
+      "cover_kind": "placeholder",
+      "verified_at": "2026-12-10"
+    },
+    {
+      "external_key": "isbn-9780138308681",
+      "title": "Programming: Principles and Practice Using C++, 3rd Edition",
+      "author": "Bjarne Stroustrup",
+      "isbn": "9780138308681",
+      "publisher": "Addison-Wesley Professional",
+      "publication_date": "2024-04-12",
+      "category": "计算机",
+      "tags": [
+        "C++",
+        "程序设计",
+        "编程入门",
+        "实践练习"
+      ],
+      "description": "以练习串联 C++ 的基本概念，用实际问题介绍设计、测试与错误处理。",
+      "cover_path": "",
+      "metadata_source_url": "https://www.informit.com/store/programming-principles-and-practice-using-c-plus-plus-9780138308681",
+      "cover_source_url": "",
+      "cover_license": "",
+      "cover_kind": "placeholder",
+      "verified_at": "2026-12-10"
+    },
+    {
+      "external_key": "isbn-9780134448237",
+      "title": "C++ How to Program, 10th Edition",
+      "author": "Paul J. Deitel、Harvey M. Deitel",
+      "isbn": "9780134448237",
+      "publisher": "Pearson",
+      "publication_date": "2017",
+      "category": "计算机",
+      "tags": [
+        "C++",
+        "程序设计",
+        "编程入门",
+        "面向对象"
+      ],
+      "description": "通过短程序和实例逐步练习控制流、函数、类与标准库。",
+      "cover_path": "",
+      "metadata_source_url": "https://books.google.com/books?id=-StOjwEACAAJ",
+      "cover_source_url": "",
+      "cover_license": "",
+      "cover_kind": "placeholder",
+      "verified_at": "2026-12-10"
+    },
+    {
+      "external_key": "isbn-9780441478125",
+      "title": "The Left Hand of Darkness",
+      "author": "Ursula K. Le Guin",
+      "isbn": "9780441478125",
+      "publisher": "Ace",
+      "publication_date": "1987-03-15",
+      "category": "文学小说",
+      "tags": [
+        "科幻",
+        "异星文明",
+        "文化交流",
+        "社会想象"
+      ],
+      "description": "一名使节来到冰封的格森星，在不同制度与文化之间寻找建立联系的可能。",
+      "cover_path": "",
+      "metadata_source_url": "https://penguinrandomhousehighereducation.com/book/?isbn=9780441478125",
+      "cover_source_url": "",
+      "cover_license": "",
+      "cover_kind": "placeholder",
+      "verified_at": "2026-12-10"
+    },
+    {
+      "external_key": "isbn-9780593135204",
+      "title": "Project Hail Mary",
+      "author": "Andy Weir",
+      "isbn": "9780593135204",
+      "publisher": "Ballantine Books",
+      "publication_date": "2021-05-04",
+      "category": "文学小说",
+      "tags": [
+        "科幻",
+        "星际探索",
+        "科学推理",
+        "宇宙文明"
+      ],
+      "description": "一名在飞船中醒来的科学教师重建任务记忆，用实验寻找拯救地球的办法。",
+      "cover_path": "",
+      "metadata_source_url": "https://penguinrandomhouselibrary.com/book/?isbn=9780593135204",
+      "cover_source_url": "",
+      "cover_license": "",
+      "cover_kind": "placeholder",
+      "verified_at": "2026-12-10"
     }
   ]
 }

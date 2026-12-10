@@ -227,6 +227,43 @@ private slots:
         QTRY_VERIFY(finished);
     }
 
+    void rejectsThemeResponseWithoutEligibleChoices()
+    {
+        Endpoint endpoint;
+        QVERIFY(endpoint.start());
+        endpoint.response = completion(QJsonObject
+        {
+            {QStringLiteral("recommendations"), QJsonArray
+            {
+                QJsonObject
+                {
+                    {QStringLiteral("book_id"), QStringLiteral("210")},
+                    {QStringLiteral("themes"), QJsonArray{QStringLiteral("科幻")}}
+                },
+                QJsonObject
+                {
+                    {QStringLiteral("book_id"), QStringLiteral("21")},
+                    {QStringLiteral("themes"), QJsonArray{QStringLiteral("未发送的标签")}}
+                }
+            }}
+        });
+        ReaderCatalog::Book candidate;
+        candidate.id = 21;
+        candidate.tags = {QStringLiteral("科幻"), QStringLiteral("未来"), QStringLiteral("科技伦理"),
+                          QStringLiteral("太空"), QStringLiteral("天文学"), QStringLiteral("人文"),
+                          QStringLiteral("人工智能"), QStringLiteral("经典"), QStringLiteral("未发送的标签")};
+
+        ReaderAssistant::Model model;
+        bool finished = false;
+        model.recommendThemes(QStringLiteral("科幻阅读"), {candidate}, [&finished](auto choices)
+        {
+            QVERIFY(!choices);
+            finished = true;
+        });
+        QTRY_VERIFY(finished);
+        QCOMPARE(endpoint.requests.size(), 1);
+    }
+
     void timeoutThenCancel()
     {
         Endpoint endpoint;

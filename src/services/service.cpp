@@ -2,8 +2,25 @@
 #include "service.h"
 #include "../loans/circulation.h"
 #include "../shared/circulation_support.h"
+#include <QStringList>
+#include <QTimeZone>
+
 namespace Circulation {
 using namespace Detail;
+
+namespace
+{
+ReservationRecord readReservation(DatabaseQuery &query)
+{
+    return {query.value(0).toLongLong(), query.value(1).toLongLong(), query.value(2).toString(),
+            query.value(3).toString(), utcTime(query, 4), utcTime(query, 5)};
+}
+
+const QStringList reservationStatuses{
+    QStringLiteral("waiting"), QStringLiteral("ready"), QStringLiteral("fulfilled"),
+    QStringLiteral("cancelled"), QStringLiteral("expired")};
+}
+
 QString refreshCatalog(QSqlDatabase database, const Session &session)
 {
     if (const auto error = Accounts::validateSession(database, session); !error.isEmpty())
@@ -74,8 +91,87 @@ QString listReservations(QSqlDatabase database, const Session &session, QVector<
     }
     while (query.next())
     {
-        records.append({query.value(0).toLongLong(), query.value(1).toLongLong(), query.value(2).toString(),
-                        query.value(3).toString(), utcTime(query, 4), utcTime(query, 5)});
+        records.append(readReservation(query));
+    }
+    if (query.lastError().isValid())
+    {
+        records.clear();
+        return databaseError;
+    }
+    return {};
+}
+
+QString queryReservationRecords(QSqlDatabase database, const Session &session,
+                                const ReservationFilter &filter, QVector<ReservationExportRecord> &records)
+{
+    records.clear();
+    if (session.role != Role::Admin)
+    {
+        return QStringLiteral("请以管理员账号查询预约导出数据。");
+    }
+    if ((filter.readerId && *filter.readerId <= 0) || (filter.bookId && *filter.bookId <= 0)
+        || (!filter.status.isEmpty() && !reservationStatuses.contains(filter.status))
+        || (filter.requestedFrom.isValid() && filter.requestedThrough.isValid()
+            && filter.requestedFrom > filter.requestedThrough))
+    {
+        return QStringLiteral("预约筛选条件无效。");
+    }
+    if (const auto error = refreshCatalog(database, session); !error.isEmpty())
+    {
+        return error;
+    }
+
+    QString sql = QStringLiteral(
+        "SELECT r.id, r.book_id, b.title, r.status, r.requested_at, r.expires_at, "
+        "r.reader_id, p.full_name, p.card_no "
+        "FROM reservations r JOIN books b ON b.id = r.book_id JOIN readers p ON p.id = r.reader_id WHERE 1 = 1");
+    QVariantList parameters;
+    if (filter.readerId)
+    {
+        sql += QStringLiteral(" AND r.reader_id = ?");
+        parameters.append(*filter.readerId);
+    }
+    if (filter.bookId)
+    {
+        sql += QStringLiteral(" AND r.book_id = ?");
+        parameters.append(*filter.bookId);
+    }
+    if (!filter.status.isEmpty())
+    {
+        sql += QStringLiteral(" AND r.status = ?");
+        parameters.append(filter.status);
+    }
+
+    const bool sqlite = database.driverName() == QStringLiteral("QSQLITE");
+    const auto beijing = QTimeZone::fromSecondsAheadOfUtc(8 * 3600);
+    const auto boundary = [beijing](const QDate &date)
+    {
+        return date.startOfDay(beijing).toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+    };
+    if (filter.requestedFrom.isValid())
+    {
+        sql += sqlite ? QStringLiteral(" AND julianday(r.requested_at) >= julianday(?)")
+                      : QStringLiteral(" AND r.requested_at >= ?");
+        parameters.append(boundary(filter.requestedFrom));
+    }
+    if (filter.requestedThrough.isValid())
+    {
+        sql += sqlite ? QStringLiteral(" AND julianday(r.requested_at) < julianday(?)")
+                      : QStringLiteral(" AND r.requested_at < ?");
+        parameters.append(boundary(filter.requestedThrough.addDays(1)));
+    }
+    sql += sqlite ? QStringLiteral(" ORDER BY julianday(r.requested_at) DESC, r.id DESC")
+                  : QStringLiteral(" ORDER BY r.requested_at DESC, r.id DESC");
+
+    DatabaseQuery query(database);
+    if (!execute(query, sql, parameters))
+    {
+        return databaseError;
+    }
+    while (query.next())
+    {
+        records.append({readReservation(query), query.value(6).toLongLong(),
+                        query.value(7).toString(), query.value(8).toString()});
     }
     if (query.lastError().isValid())
     {

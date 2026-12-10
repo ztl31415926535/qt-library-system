@@ -185,6 +185,33 @@ public:
         reload();
     }
 
+    void focusRecord(qint64 id, const QDateTime &expectedDeadline)
+    {
+        stateFilter->setCurrentIndex(0);
+        if (!loadError.isEmpty())
+        {
+            return;
+        }
+        for (int row = 0; row < model->rowCount(); ++row)
+        {
+            const auto index = model->index(row, 0);
+            if (index.data(Qt::UserRole).toLongLong() == id)
+            {
+                table->selectRow(row);
+                table->scrollTo(index);
+                table->setFocus();
+                const auto *reservation = selected();
+                if (reservation && (reservation->status != QStringLiteral("ready") || isExpired(*reservation)
+                                    || reservation->expiresAt != expectedDeadline))
+                {
+                    LibraUi::setFeedback(status, QStringLiteral("该领取提醒已更新，以下为当前预约记录。"));
+                }
+                return;
+            }
+        }
+        LibraUi::setFeedback(status, QStringLiteral("该预约记录已不可用，列表已刷新。"));
+    }
+
 private:
     qint64 selectedId() const
     {
@@ -409,4 +436,12 @@ QWidget *createServicesPage(bool admin)
 {
     return new QLabel(admin ? QStringLiteral("逾期查询：查看未按时归还的图书")
                            : QStringLiteral("续借、预约和预约状态"));
+}
+
+void focusReaderReservation(QWidget *page, qint64 reservationId, const QDateTime &expectedDeadline)
+{
+    if (auto *reservations = dynamic_cast<ReservationsPage *>(page))
+    {
+        reservations->focusRecord(reservationId, expectedDeadline);
+    }
 }

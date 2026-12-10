@@ -33,7 +33,10 @@ struct SearchIntent
     QStringList tags;
     bool availableOnly = false;
     int limit = 5;
+    QString categoryFilter;
 };
+
+QStringList matchedTerms(const Book &book, const QStringList &terms);
 
 class Library
 {
