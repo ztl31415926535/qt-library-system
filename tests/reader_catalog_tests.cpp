@@ -214,6 +214,22 @@ private slots:
         QVERIFY(books.isEmpty());
     }
 
+    void combinedSearchRetainsKeywordAndPermissions()
+    {
+        LocalDatabase database; auto db=database.db; QVERIFY(db.open());
+        QCOMPARE(initializeLocalSchema(db),QString());
+        QVERIFY(execute(db,"INSERT INTO books(id,title,author,category,total_copies,available_copies,is_active) VALUES(1,'三体','刘慈欣','科幻',3,3,1),(2,'三体','其他作者','科幻',1,0,1),(3,'三体','刘慈欣','科幻',1,1,0),(4,'100%_书','刘作者','技术',1,1,1)"));
+        Library library(db); QVector<Book> books;
+        Catalog::Filter f; f.title=QStringLiteral("三体");f.author=QStringLiteral("刘");f.category=QStringLiteral("科幻");f.availableOnly=true;
+        QCOMPARE(library.search({},f,books),QString()); QCOMPARE(books.size(),1);QCOMPARE(books.first().id,1);
+        QCOMPARE(library.search(QStringLiteral("不存在"),f,books),QString());QVERIFY(books.isEmpty());
+        f.category=QStringLiteral("技术");
+        QCOMPARE(library.search({},f,books),QString());QVERIFY(books.isEmpty());
+        f={};f.title=QStringLiteral("%_");
+        QCOMPARE(library.search({},f,books),QString());QCOMPARE(books.size(),1);QCOMPARE(books.first().id,4);
+        f.author=QStringLiteral("' OR 1=1 --");
+        QCOMPARE(library.search({},f,books),QString());QVERIFY(books.isEmpty());
+    }
     void demoRepeatKeepsTheSameEvents()
     {
         LocalDatabase database;

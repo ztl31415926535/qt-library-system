@@ -62,6 +62,7 @@ public:
             top->addWidget(categories);
             connect(categories, &QPushButton::clicked, this, [this] {
                 manageCategories(this, service); reloadCategories(); refresh();
+                if (this->circulation.dataChanged) this->circulation.dataChanged();
             });
             auto *add = new QPushButton(QStringLiteral("＋ 新增图书"));
             add->setObjectName(QStringLiteral("addBook"));
@@ -70,8 +71,24 @@ public:
             connect(add, &QPushButton::clicked, this, [this] {
                 if (const qint64 id = editBook(this, service, nullptr); id != 0) {
                     resetFilters(); refresh(id);
+                    if (this->circulation.dataChanged) this->circulation.dataChanged();
                     notice->setText(QStringLiteral("图书已添加并上架。"));
                 }
+            });
+        }
+        if (admin) {
+            auto *import = new QPushButton(QStringLiteral("CSV 导入"));
+            import->setObjectName("importCatalog");
+            import->setEnabled(static_cast<bool>(circulation.importCatalog));
+            import->setToolTip(circulation.importCatalog ? QStringLiteral("预览并导入书目") : QStringLiteral("批量导入服务尚未配置"));
+            top->addWidget(import);
+            connect(import, &QPushButton::clicked, this, [this, import] {
+                if (!this->circulation.importCatalog) return;
+                import->setEnabled(false);
+                const auto error=this->circulation.importCatalog(this);
+                import->setEnabled(true); reloadCategories(); refresh();
+                if (!error.isEmpty()) notice->setText(error);
+                if (error.isEmpty() && this->circulation.dataChanged) this->circulation.dataChanged();
             });
         }
         layout->addLayout(top);
@@ -79,7 +96,8 @@ public:
         cards->setSpacing(12);
         titleCount = addCard(cards, QStringLiteral("匹配图书 · 种"));
         availableCount = addCard(cards, QStringLiteral("匹配库存可借 · 册"));
-        borrowedCount = addCard(cards, QStringLiteral("匹配已占用 · 册"));
+        borrowedCount = addCard(cards, QStringLiteral("借出未还 · 册"));
+        reservedCount = addCard(cards, QStringLiteral("预约预留 · 册"));
         layout->addLayout(cards);
         auto *searchRow = new QHBoxLayout;
         field = new QComboBox;
@@ -102,6 +120,17 @@ public:
         searchRow->addWidget(search);
         searchRow->addWidget(reset);
         layout->addLayout(searchRow);
+        auto *advanced = new QHBoxLayout;
+        titlePart = new QLineEdit; authorPart = new QLineEdit;
+        titlePart->setObjectName("titleFilter"); authorPart->setObjectName("authorFilter");
+        titlePart->setPlaceholderText(QStringLiteral("书名包含…"));
+        authorPart->setPlaceholderText(QStringLiteral("作者包含…"));
+        titlePart->setAccessibleName(QStringLiteral("组合查询书名"));
+        authorPart->setAccessibleName(QStringLiteral("组合查询作者"));
+        titlePart->setClearButtonEnabled(true); authorPart->setClearButtonEnabled(true);
+        advanced->addWidget(new QLabel(QStringLiteral("书名"))); advanced->addWidget(titlePart,1);
+        advanced->addWidget(new QLabel(QStringLiteral("作者"))); advanced->addWidget(authorPart,1);
+        layout->addLayout(advanced);
         auto *filters = new QHBoxLayout;
         filters->addWidget(new QLabel(QStringLiteral("分类")));
         category = new QComboBox;
@@ -130,7 +159,7 @@ public:
         table->setObjectName(QStringLiteral("bookTable"));
         model = new QStandardItemModel(table);
         model->setHorizontalHeaderLabels({QStringLiteral("编号"), QStringLiteral("书名"), QStringLiteral("作者"),
-            QStringLiteral("分类"), QStringLiteral("总册数"), QStringLiteral("可借"), QStringLiteral("占用"), QStringLiteral("状态")});
+            QStringLiteral("分类"), QStringLiteral("总册数"), QStringLiteral("可借"), QStringLiteral("借出"), QStringLiteral("状态"), QStringLiteral("预留")});
         table->setModel(model);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -144,6 +173,7 @@ public:
         table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
         table->horizontalHeader()->setMinimumSectionSize(65);
         table->setColumnHidden(7, !admin);
+        table->setStyleSheet(QStringLiteral("QTableView::item:selected { background:#DCE8FA; color:#17263B; } QTableView::item:selected:!active { background:#E7EDF5; color:#17263B; }"));
         table->setSortingEnabled(true);
         table->sortByColumn(0, Qt::DescendingOrder);
         layout->addWidget(table, 1);
@@ -190,6 +220,10 @@ public:
         timer->setSingleShot(true);
         timer->setInterval(250);
         connect(timer, &QTimer::timeout, this, [this] { refresh(); });
+        for (auto *input : {titlePart, authorPart}) {
+            connect(input, &QLineEdit::textChanged, this, [this] { timer->start(); });
+            connect(input, &QLineEdit::returnPressed, this, [this] { refresh(); });
+        }
         connect(keyword, &QLineEdit::textChanged, this, [this] { timer->start(); });
         connect(keyword, &QLineEdit::returnPressed, this, [this] { refresh(); });
         connect(search, &QPushButton::clicked, this, [this] { refresh(); });
@@ -216,6 +250,7 @@ public:
             const Book snapshot = *book;
             if (const qint64 id = editBook(this, service, &snapshot); id != 0) {
                 refresh(id);
+                if (this->circulation.dataChanged) this->circulation.dataChanged();
                 notice->setText(QStringLiteral("图书已保存；若不再符合筛选条件，会从当前列表隐藏。"));
             }
         });
@@ -233,6 +268,7 @@ public:
             if (confirm.exec() != QMessageBox::Yes) return;
             const auto error = service.setActive(snapshot, !snapshot.active);
             refresh(snapshot.id);
+            if (error.isEmpty() && this->circulation.dataChanged) this->circulation.dataChanged();
             notice->setText(error.isEmpty() ? QStringLiteral("图书已%1。").arg(action) : error);
         });
         reloadCategories();
@@ -248,6 +284,7 @@ public:
         refresh();
     }
 
+    void refreshFromService() { reloadCategories(); refresh(); }
 protected:
     void showEvent(QShowEvent *event) override
     {
@@ -318,6 +355,8 @@ private:
     void resetFilters()
     {
         const QSignalBlocker a(keyword), b(field), c(category), d(state), e(availableOnly);
+        const QSignalBlocker f(titlePart), g(authorPart);
+        titlePart->clear(); authorPart->clear();
         keyword->clear(); field->setCurrentIndex(0); category->setCurrentIndex(0);
         state->setCurrentIndex(0); availableOnly->setChecked(false);
         timer->stop();
@@ -328,6 +367,7 @@ private:
         if (selectId == 0) if (const auto *book = selected()) selectId = book->id;
         Filter filter{keyword->text(), field->currentIndex(), category->currentData().toString(),
                       state->currentData().toInt(), availableOnly->isChecked(), category->currentIndex() == 1};
+        filter.title=titlePart->text(); filter.author=authorPart->text();
         auto error = circulation.synchronizeStock ? circulation.synchronizeStock() : QString{};
         books.clear();
         if (error.isEmpty())
@@ -336,13 +376,29 @@ private:
         }
         table->setSortingEnabled(false);
         model->removeRows(0, model->rowCount());
-        qint64 available = 0, borrowed = 0;
+        QHash<qint64, StockView> stocks;
+        QVector<qint64> ids;
+        for (const auto &book : books) ids.append(book.id);
+        QString stockError;
+        if (error.isEmpty()) stockError = circulation.readStock ? circulation.readStock(ids, stocks)
+            : readStockView(QSqlDatabase::database(), ids, stocks);
+        if (stockError.isEmpty()) {
+            for (const auto &book : books) {
+                const auto s=stocks.value(book.id);
+                if (!stocks.contains(book.id) || s.total!=book.total || s.available!=book.available || s.total!=s.available+s.borrowed+s.reserved || s.borrowed<0 || s.reserved<0) {
+                    stockError=QStringLiteral("库存明细不完整或已变化，请刷新后重试。"); break;
+                }
+            }
+        }
+        if (!stockError.isEmpty()) stocks.clear();
+        qint64 available = 0, borrowed = 0, reserved = 0;
         for (const auto &book : books) {
             QList<QStandardItem *> cells;
             const QList<QVariant> values{book.id, book.title, book.author,
                 book.category.isEmpty() ? QStringLiteral("未分类") : book.category,
-                book.total, book.available, book.total - book.available,
-                book.active ? QStringLiteral("已上架") : QStringLiteral("已下架")};
+                book.total, book.available, stocks.contains(book.id) ? QVariant(stocks[book.id].borrowed) : QVariant(QStringLiteral("—")),
+                book.active ? QStringLiteral("已上架") : QStringLiteral("已下架"),
+                stocks.contains(book.id) ? QVariant(stocks[book.id].reserved) : QVariant(QStringLiteral("—"))};
             for (int col = 0; col < values.size(); ++col) {
                 auto *cell = new QStandardItem;
                 cell->setData(values[col], Qt::DisplayRole);
@@ -354,21 +410,23 @@ private:
             if (!book.active) cells[7]->setForeground(QColor("#8d5964"));
             model->appendRow(cells);
             available += book.available;
-            borrowed += book.total - book.available;
+            borrowed += stocks.value(book.id).borrowed;
+            reserved += stocks.value(book.id).reserved;
         }
         table->setSortingEnabled(true);
         for (int row = 0; row < model->rowCount(); ++row)
             if (model->index(row, 0).data().toLongLong() == selectId) { table->selectRow(row); break; }
         titleCount->setText(error.isEmpty() ? QString::number(books.size()) : QStringLiteral("—"));
         availableCount->setText(error.isEmpty() ? QString::number(available) : QStringLiteral("—"));
-        borrowedCount->setText(error.isEmpty() ? QString::number(borrowed) : QStringLiteral("—"));
-        const bool filtered = !filter.keyword.trimmed().isEmpty() || !filter.category.isEmpty() || filter.uncategorizedOnly || filter.availableOnly || (admin && filter.state >= 0);
+        reservedCount->setText(error.isEmpty() && stockError.isEmpty() ? QString::number(reserved) : QStringLiteral("—"));
+        borrowedCount->setText(error.isEmpty() && stockError.isEmpty() ? QString::number(borrowed) : QStringLiteral("—"));
+        const bool filtered = !filter.title.trimmed().isEmpty() || !filter.author.trimmed().isEmpty() || !filter.keyword.trimmed().isEmpty() || !filter.category.isEmpty() || filter.uncategorizedOnly || filter.availableOnly || (admin && filter.state >= 0);
         empty->setVisible(books.isEmpty());
         empty->setText(!error.isEmpty() ? QStringLiteral("暂时无法读取图书，请检查下方提示后点击刷新。")
             : filtered ? QStringLiteral("没有符合条件的图书，试试其他关键词或点击“重置”。")
             : admin ? QStringLiteral("馆藏还是空的，点击右上角“新增图书”录入第一本书。")
                     : QStringLiteral("暂无上架图书，管理员录入并上架后会显示在这里。"));
-        notice->setText(!error.isEmpty() ? error : !categoryError.isEmpty() ? categoryError
+        notice->setText(!error.isEmpty() ? error : !stockError.isEmpty() ? stockError : !categoryError.isEmpty() ? categoryError
             : QStringLiteral("共 %1 种图书 · 点击列标题可排序 · 数据已刷新").arg(books.size()));
         updateActions();
     }
@@ -377,12 +435,12 @@ private:
     CatalogActions circulation;
     QVector<Book> books;
     QString categoryError;
-    QLineEdit *keyword;
+    QLineEdit *keyword, *titlePart, *authorPart;
     QComboBox *field, *category, *state;
     QCheckBox *availableOnly;
     QTableView *table;
     QStandardItemModel *model;
-    QLabel *titleCount, *availableCount, *borrowedCount, *empty, *notice;
+    QLabel *titleCount, *availableCount, *borrowedCount, *reservedCount, *empty, *notice;
     QPushButton *details, *edit, *toggle, *borrow, *reserve;
     QTimer *timer;
 };
@@ -402,4 +460,9 @@ void filterCatalogCategory(QWidget *page, const QString &category)
     {
         catalog->filterCategory(category);
     }
+}
+
+void refreshCatalogPage(QWidget *page)
+{
+    if(auto *catalog=dynamic_cast<Catalog::Page*>(page)) catalog->refreshFromService();
 }

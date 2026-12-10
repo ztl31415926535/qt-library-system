@@ -44,6 +44,7 @@ public:
     QString featured(int limit, QVector<Book> &books) const;
     QString detail(qint64 bookId, Book &book) const;
     QString search(const QString &text, QVector<Book> &books) const;
+    QString search(const QString &text, const Catalog::Filter &filter, QVector<Book> &books) const;
     QString rank(Period period, int limit, QVector<Book> &books,
                  QDateTime now = QDateTime::currentDateTimeUtc()) const;
     QString related(qint64 bookId, int limit, QVector<Book> &books) const;

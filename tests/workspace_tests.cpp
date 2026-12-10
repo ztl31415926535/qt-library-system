@@ -6,12 +6,14 @@
 #include "catalog.h"
 #include "overview/snapshot.h"
 #include "reader/catalog_data.h"
+#include "reader/book_detail.h"
 #include "reader/catalog_import.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QLineEdit>
 #include <QPointer>
 #include <QProcess>
@@ -303,6 +305,31 @@ private slots:
         loadStyle();
     }
 
+    void favoriteProviderContract()
+    {
+        QTemporaryDir directory;
+        TestDatabase db(directory.filePath("favorite-contract.db"));
+        QVERIFY(db.connection.open());checkSuccess(initializeLocalSchema(db.connection));
+        auto login=Accounts::login(db.connection,samplePassword,samplePassword);QVERIFY(login.session);
+        qint64 id=0;
+        checkSuccess(Catalog::Service(true,db.connection).save(nullptr,QStringLiteral("接口验证图书"),QStringLiteral("作者"),{},2,id));
+        bool saved=false,fail=false;int notified=0;
+        CatalogActions actions;
+        actions.isFavorite=[&](qint64 candidate,bool &result){result=saved;return candidate==id?QString():QStringLiteral("编号错误");};
+        actions.setFavorite=[&](qint64 candidate,bool wanted){
+            if(fail || candidate!=id)return QStringLiteral("收藏失败");saved=wanted;return QString();
+        };
+        actions.dataChanged=[&]{++notified;};
+        ReaderUi::BookDetail detail(db.connection,*login.session,actions,[]{},[](qint64){},[]{});
+        detail.load(id);
+        auto *button=detail.findChild<QPushButton*>("favoriteBook");QVERIFY(button);QVERIFY(button->isEnabled());
+        button->click();QVERIFY(saved);QCOMPARE(notified,1);QCOMPARE(button->text(),QStringLiteral("移出书架"));
+        fail=true;button->click();QVERIFY(saved);QCOMPARE(notified,1);
+        QVERIFY(detail.findChild<QLabel*>("catalogNotice")->text().contains(QStringLiteral("收藏失败")));
+        fail=false;button->click();QVERIFY(!saved);QCOMPARE(notified,2);
+        ReaderUi::BookDetail absent(db.connection,*login.session,{},[]{},[](qint64){},[]{});
+        absent.load(id);QVERIFY(!absent.findChild<QPushButton*>("favoriteBook")->isEnabled());
+    }
     void rolesOverviewDiscoveryAndResponsiveLayout()
     {
         QTemporaryDir directory;
@@ -711,6 +738,13 @@ private slots:
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    const auto fontPath = qEnvironmentVariable("CATALOG_TEST_FONT");
+    if (!fontPath.isEmpty())
+    {
+        const int font = QFontDatabase::addApplicationFont(fontPath);
+        if (font < 0) return 1;
+        app.setFont(QFont(QFontDatabase::applicationFontFamilies(font).first(), 10));
+    }
     if (app.arguments().contains(QStringLiteral("--verify-relay-restart")))
     {
         RelayRestartTest restart;

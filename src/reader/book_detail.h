@@ -46,6 +46,9 @@ private:
     QLabel *historyCount;
     QLabel *totalCount;
     QLabel *availableCount;
+    QLabel *stockBreakdown;
+    QPushButton *favorite;
+    bool favoriteState=false;
     QLabel *description;
     QWidget *publication;
     QLabel *publicationText;

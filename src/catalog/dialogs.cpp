@@ -1,4 +1,6 @@
 #include "dialogs.h"
+#include "integration.h"
+#include <QScrollArea>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -56,7 +58,7 @@ qint64 editBook(QWidget *parent, const Service &service, const Book *before)
     auto *heading = new QLabel(dialog.windowTitle());
     heading->setProperty("role", "title");
     layout->addWidget(heading);
-    auto *hint = new QLabel(QStringLiteral("带 * 的项目必填。保存后数据会保留在本机数据库中。"));
+    auto *hint = new QLabel(QStringLiteral("带 * 的项目必填。保存到当前连接的数据库。"));
     hint->setProperty("role", "muted");
     hint->setWordWrap(true);
     layout->addWidget(hint);
@@ -88,10 +90,14 @@ qint64 editBook(QWidget *parent, const Service &service, const Book *before)
     const int borrowed = before ? before->total - before->available : 0;
     auto *stock = new QLabel;
     stock->setWordWrap(true);
-    const auto updateStock = [stock, total, borrowed] {
+    QHash<qint64,StockView> details;
+    const bool splitKnown=before && readStockView(QSqlDatabase::database(),{before->id},details).isEmpty();
+    const auto split=before?details.value(before->id):StockView{};
+    const auto updateStock = [stock, total, borrowed, splitKnown, split] {
         stock->setText(total->value() < borrowed
-            ? QStringLiteral("已有 %1 册借出，总册数不能小于 %1。").arg(borrowed)
-            : QStringLiteral("已借出 %1 册 · 保存后库存可借 %2 册\n可借数量根据总册数和已借出数量计算。").arg(borrowed).arg(total->value() - borrowed));
+            ? QStringLiteral("已有 %1 册被借阅或预约预留，总册数不能小于 %1。").arg(borrowed)
+            : QStringLiteral("已占用 %1 册（借出及预约预留） · 保存后可借 %2 册\n减少总册数前请先处理相关借阅和预约。").arg(borrowed).arg(total->value() - borrowed));
+        if(splitKnown) stock->setText(stock->text()+QStringLiteral("\n其中借出未还 %1 册，预约预留 %2 册。").arg(split.borrowed).arg(split.reserved));
     };
     QObject::connect(total, &QSpinBox::valueChanged, &dialog, updateStock);
     updateStock();
@@ -227,9 +233,24 @@ void showDetails(QWidget *parent, const Book &book, bool admin)
     add(QStringLiteral("图书编号"), QStringLiteral("B%1").arg(book.id, 6, 10, QLatin1Char('0')));
     add(QStringLiteral("作者"), book.author);
     add(QStringLiteral("分类"), book.category.isEmpty() ? QStringLiteral("未分类") : book.category);
-    add(QStringLiteral("库存"), QStringLiteral("总计 %1 册 / 可借 %2 册 / 借出 %3 册").arg(book.total).arg(book.available).arg(book.total - book.available));
+    add(QStringLiteral("库存"), QStringLiteral("总计 %1 册 / 可借 %2 册 / 占用 %3 册").arg(book.total).arg(book.available).arg(book.total - book.available));
+    QHash<qint64, StockView> stocks;
+    const auto stockError=readStockView(QSqlDatabase::database(), {book.id}, stocks);
+    add(QStringLiteral("占用明细"), stockError.isEmpty()
+        ? QStringLiteral("借出未还 %1 册 / 预约预留 %2 册").arg(stocks[book.id].borrowed).arg(stocks[book.id].reserved) : stockError);
+    if (QSqlDatabase::database().tables().contains(QStringLiteral("reader_book_metadata"))) {
+        DatabaseQuery q(QSqlDatabase::database());
+        q.prepare(QStringLiteral("SELECT isbn,publisher,publication_date,description FROM reader_book_metadata WHERE book_id=?"));
+        q.addBindValue(book.id);
+        if (q.exec() && q.next()) {
+            const QStringList names{QStringLiteral("ISBN"),QStringLiteral("出版社"),QStringLiteral("出版日期"),QStringLiteral("简介")};
+            for(int i=0;i<names.size();++i) add(names[i],q.value(i).toString().isEmpty()?QStringLiteral("待补录"):q.value(i).toString());
+        } else add(QStringLiteral("出版资料"),q.lastError().isValid()?QStringLiteral("资料读取失败，请重试。"):QStringLiteral("待补录"));
+    } else add(QStringLiteral("出版资料"),QStringLiteral("待补录"));
     if (admin) add(QStringLiteral("上架状态"), book.active ? QStringLiteral("已上架") : QStringLiteral("已下架"));
-    layout->addLayout(form);
+    auto *body=new QWidget; body->setLayout(form);
+    auto *scroll=new QScrollArea; scroll->setWidgetResizable(true); scroll->setWidget(body);
+    layout->addWidget(scroll); dialog.resize(620,600);
     auto *close = new QPushButton(QStringLiteral("关闭"));
     QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
     layout->addWidget(close);

@@ -23,6 +23,8 @@ struct Filter {
     int state = -1; // -1: all, 0: off shelf, 1: on shelf
     bool availableOnly = false;
     bool uncategorizedOnly = false;
+    QString title;
+    QString author;
 };
 
 // SQL boundary. All values are bound parameters; errors are returned, never hidden.

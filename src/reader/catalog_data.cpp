@@ -296,6 +296,28 @@ QString Library::search(const QString &text, QVector<Book> &books) const
     return error;
 }
 
+QString Library::search(const QString &text, const Catalog::Filter &filter, QVector<Book> &books) const
+{
+    QString criteria;
+    QVariantList values;
+    const auto pattern=[](QString value) {
+        value=value.trimmed(); value.replace("!","!!"); value.replace("%","!%"); value.replace("_","!_");
+        return "%"+value+"%";
+    };
+    if (!filter.title.trimmed().isEmpty()) { criteria += " AND b.title LIKE ? ESCAPE '!'"; values << pattern(filter.title); }
+    if (!filter.author.trimmed().isEmpty()) { criteria += " AND b.author LIKE ? ESCAPE '!'"; values << pattern(filter.author); }
+    if (!filter.category.isEmpty()) { criteria += " AND b.category=?"; values << filter.category; }
+    if (filter.availableOnly) criteria += " AND b.available_copies>0";
+    const auto error=read(criteria,values,books);
+    const auto term=normalized(text);
+    if (!term.isEmpty() && error.isEmpty()) {
+        QHash<qint64,int> scores;
+        for (const auto &book : books) scores.insert(book.id,match(book,term));
+        applyScores(books,scores);
+    }
+    return error;
+}
+
 QString Library::rank(Period period, int limit, QVector<Book> &books, QDateTime now) const
 {
     QString filter;

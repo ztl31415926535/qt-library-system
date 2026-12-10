@@ -315,6 +315,54 @@ private slots:
         QVERIFY(!book(id).active);
         QCOMPARE(widget<QPushButton>(page.get(), "toggleBook")->text(), QStringLiteral("重新上架"));
     }
+    void combinedFiltersAndStockBreakdown()
+    {
+        Service admin(true,db), reader(false,db);
+        qint64 first=0,second=0;
+        QVERIFY(admin.save(nullptr,QStringLiteral("三体"),QStringLiteral("刘慈欣"),{},5,first).isEmpty());
+        QVERIFY(admin.save(nullptr,QStringLiteral("三体研究"),QStringLiteral("其他作者"),{},2,second).isEmpty());
+        Filter filter; filter.title=QStringLiteral("三体"); filter.author=QStringLiteral("刘");
+        QVector<Book> rows;
+        QVERIFY(reader.list(filter,rows).isEmpty()); QCOMPARE(rows.size(),1); QCOMPARE(rows.first().id,first);
+        filter.author=QStringLiteral("' OR 1=1 --");
+        QVERIFY(reader.list(filter,rows).isEmpty()); QVERIFY(rows.isEmpty());
+        filter.author=QStringLiteral("%");
+        QVERIFY(reader.list(filter,rows).isEmpty()); QVERIFY(rows.isEmpty());
+        loan(first);
+        sql(QStringLiteral("CREATE TABLE reservations(id INTEGER PRIMARY KEY,book_id INTEGER,status TEXT)"));
+        sql(QStringLiteral("INSERT INTO reservations VALUES(1,%1,'ready'),(2,%1,'waiting'),(3,%1,'fulfilled')").arg(first));
+        sql(QStringLiteral("UPDATE books SET available_copies=3 WHERE id=%1").arg(first));
+        QHash<qint64,StockView> stock;
+        QVERIFY(readStockView(db,{first,second},stock).isEmpty());
+        QCOMPARE(stock[first].borrowed,1); QCOMPARE(stock[first].reserved,1); QCOMPARE(stock[first].available,3);
+        const auto before=book(first); qint64 saved=0;
+        QVERIFY(!admin.save(&before,before.title,before.author,{},1,saved).isEmpty());
+        sql(QStringLiteral("UPDATE reservations SET status='cancelled' WHERE id=1"));
+        sql(QStringLiteral("UPDATE books SET available_copies=4 WHERE id=%1").arg(first));
+        QVERIFY(readStockView(db,{first},stock).isEmpty()); QCOMPARE(stock[first].reserved,0);
+        sql(QStringLiteral("UPDATE books SET available_copies=5 WHERE id=%1").arg(first));
+        QVERIFY(!readStockView(db,{first},stock).isEmpty()); QVERIFY(stock.isEmpty());
+    }
+    void advancedUiAndImportContract()
+    {
+        add(QStringLiteral("可查询图书"));
+        bool imported=false,notified=false;
+        CatalogActions actions;
+        actions.importCatalog=[&](QWidget*) {imported=true; return QString();};
+        actions.dataChanged=[&]{notified=true;};
+        std::unique_ptr<QWidget> page(createCatalogPage(true,actions));
+        auto *table=widget<QTableView>(page.get(),"bookTable");
+        widget<QLineEdit>(page.get(),"titleFilter")->setText(QStringLiteral("可查询"));
+        widget<QLineEdit>(page.get(),"authorFilter")->setText(QStringLiteral("不匹配"));
+        widget<QPushButton>(page.get(),"searchBooks")->click();
+        QCOMPARE(table->model()->rowCount(),0);
+        widget<QPushButton>(page.get(),"resetFilters")->click();
+        QCOMPARE(table->model()->rowCount(),1);
+        QVERIFY(widget<QLineEdit>(page.get(),"authorFilter")->text().isEmpty());
+        widget<QPushButton>(page.get(),"importCatalog")->click(); QVERIFY(imported && notified);
+        std::unique_ptr<QWidget> unconfigured(createCatalogPage(true));
+        QVERIFY(!widget<QPushButton>(unconfigured.get(),"importCatalog")->isEnabled());
+    }
     void visualPreview()
     {
         Service admin(true, db);

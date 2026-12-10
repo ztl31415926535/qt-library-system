@@ -174,12 +174,16 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
             sql += QStringLiteral(" AND (title LIKE :titleKeyword ESCAPE '!' OR author LIKE :authorKeyword ESCAPE '!')");
         }
     }
+    if (!filter.title.trimmed().isEmpty()) sql += QStringLiteral(" AND title LIKE :titlePart ESCAPE '!'");
+    if (!filter.author.trimmed().isEmpty()) sql += QStringLiteral(" AND author LIKE :authorPart ESCAPE '!'");
     sql += QStringLiteral(" ORDER BY id DESC");
     DatabaseQuery query(db);
     if (!query.prepare(sql))
     {
         return failed(query);
     }
+    if (!filter.title.trimmed().isEmpty()) query.bindValue(":titlePart", literalLike(filter.title.trimmed()));
+    if (!filter.author.trimmed().isEmpty()) query.bindValue(":authorPart", literalLike(filter.author.trimmed()));
     if (filterState)
     {
         query.bindValue(QStringLiteral(":state"), filter.state);
