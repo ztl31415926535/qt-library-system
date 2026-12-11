@@ -60,6 +60,7 @@ int match(const Book &book, const QString &term)
     {
         return 100;
     }
+    if (QString::number(book.id).contains(term) || book.isbn.contains(term) || normalized(book.publisher).contains(term)) return 60;
     if (title.contains(term))
     {
         return 70;

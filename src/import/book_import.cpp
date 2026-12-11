@@ -212,7 +212,7 @@ QString cell(const Record &record, int column)
     return record.fields.at(column);
 }
 
-QString validateRow(const Record &record, const QVector<int> &columns, Row &row)
+QString validateRow(const Record &record, const QVector<int> &columns, Row &row, bool strict)
 {
     row.line = record.line;
     row.title = cell(record, columns.at(0)).trimmed();
@@ -223,6 +223,13 @@ QString validateRow(const Record &record, const QVector<int> &columns, Row &row)
     row.publishedAt = cell(record, columns.at(5)).trimmed();
     row.summary = cell(record, columns.at(6)).trimmed();
 
+    if(strict) {
+        QStringList missing;
+        if(row.isbn.isEmpty())missing<<QStringLiteral("ISBN");
+        if(row.publisher.isEmpty())missing<<QStringLiteral("出版社");
+        if(row.publishedAt.isEmpty())missing<<QStringLiteral("出版日期");
+        if(!missing.isEmpty())return QStringLiteral("必填项缺失：")+missing.join(QStringLiteral("、"));
+    }
     bool copiesOk = false;
     row.copies = cell(record, columns.at(7)).trimmed().toInt(&copiesOk);
 
@@ -434,7 +441,7 @@ QString loadPreview(QSqlDatabase database, const QString &path, Preview &preview
     for (const Record *record : rows)
     {
         Row row;
-        const QString problem = validateRow(*record, columns, row);
+        const QString problem = validateRow(*record, columns, row, path != QStringLiteral(":/database/demo/books.csv"));
         if (!problem.isEmpty())
         {
             row.status = RowStatus::Invalid;
@@ -561,9 +568,7 @@ QString writeTemplate(const QString &path)
     }
     const QString text = QStringLiteral(
         "书名,作者,册数,分类,ISBN,出版社,出版日期,简介\n"
-        "活着,余华,3,文学,,,,\n"
-        "\"C++ Primer, 第5版\",Stanley B. Lippman,2,计算机,,,,\n"
-        "三体,刘慈欣,5,文学,,,,\n");
+        "三体,刘慈欣,2,文学,9787536692930,重庆出版社,2008-01-01,\n");
     file.write(QByteArray("\xEF\xBB\xBF"));
     file.write(text.toUtf8());
     return {};

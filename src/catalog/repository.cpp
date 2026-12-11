@@ -1,3 +1,4 @@
+#include <QSqlRecord>
 #include "catalog.h"
 
 #include <QSqlError>
@@ -111,6 +112,19 @@ QString lockCategory(const QSqlDatabase &database, const QString &name, const QS
     return {};
 }
 
+QString savePublication(QSqlDatabase db, qint64 id, const Book &book) {
+    if(!book.writePublication)return {};
+    const auto &p=book.publication; DatabaseQuery q(db);
+    q.prepare("UPDATE books SET isbn=?,publisher=?,published_at=?,summary=? WHERE id=?");
+    q.addBindValue(p.isbn);q.addBindValue(p.publisher);q.addBindValue(p.date);q.addBindValue(p.summary);q.addBindValue(id);
+    if(!q.exec())return failed(q);
+    if(db.tables().contains("reader_book_metadata")){
+        q.prepare("UPDATE reader_book_metadata SET isbn=?,publisher=?,publication_date=?,description=? WHERE book_id=?");
+        q.addBindValue(p.isbn);q.addBindValue(p.publisher);q.addBindValue(p.date);q.addBindValue(p.summary);q.addBindValue(id);
+        if(!q.exec())return failed(q);
+    }return {};
+}
+
 void bindBook(DatabaseQuery &query, const Book &book)
 {
     query.bindValue(QStringLiteral(":title"), book.title);
@@ -151,7 +165,7 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
     }
     else if (filterCategory)
     {
-        sql += QStringLiteral(" AND ") + exactMatch(db, QStringLiteral("category"), QStringLiteral(":category"));
+        sql += QStringLiteral(" AND (category=:category OR category LIKE :subCategory ESCAPE '!')");
     }
     bool validNumber = false;
     const qint64 bookId = keyword.toLongLong(&validNumber);
@@ -171,7 +185,12 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
         }
         else
         {
-            sql += QStringLiteral(" AND (title LIKE :titleKeyword ESCAPE '!' OR author LIKE :authorKeyword ESCAPE '!')");
+            QStringList fields{QStringLiteral("title"),QStringLiteral("author"),QStringLiteral("category"),QStringLiteral("CAST(id AS CHAR)")};
+            const auto columns=db.record("books");
+            for(const auto &name:{QStringLiteral("isbn"),QStringLiteral("publisher")}) if(columns.contains(name))fields<<name;
+            QStringList terms; for(const auto &name:fields)terms<<name+QStringLiteral(" LIKE :titleKeyword ESCAPE '!'");
+            if(db.tables().contains("reader_book_metadata"))terms<<QStringLiteral("EXISTS(SELECT 1 FROM reader_book_metadata m WHERE m.book_id=books.id AND (m.isbn LIKE :titleKeyword ESCAPE '!' OR m.publisher LIKE :titleKeyword ESCAPE '!'))");
+            sql+=QStringLiteral(" AND (")+terms.join(" OR ")+")";
         }
     }
     if (!filter.title.trimmed().isEmpty()) sql += QStringLiteral(" AND title LIKE :titlePart ESCAPE '!'");
@@ -191,6 +210,7 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
     if (filterCategory)
     {
         query.bindValue(QStringLiteral(":category"), filter.category);
+        query.bindValue(":subCategory",literalLike(filter.category+"/").mid(1));
     }
     if (!keyword.isEmpty() && filter.field == 3)
     {
@@ -206,7 +226,7 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
         {
             query.bindValue(QStringLiteral(":titleKeyword"), pattern);
         }
-        if (filter.field != 1)
+        if (filter.field == 2)
         {
             query.bindValue(QStringLiteral(":authorKeyword"), pattern);
         }
@@ -281,6 +301,7 @@ QString Repository::insert(const Book &book, qint64 &id) const
         return QStringLiteral("无法确认新增图书的编号，请重试。");
     }
     query.finish();
+    if(const auto e=savePublication(db,insertedId,book);!e.isEmpty())return e;
     if (const auto error = transaction.commit(); !error.isEmpty())
     {
         return error;
@@ -377,6 +398,7 @@ QString Repository::update(const Book &before, const Book &after) const
         return query.lastError().isValid() ? failed(query) : conflict;
     }
     query.finish();
+    if(const auto e=savePublication(db,before.id,after);!e.isEmpty())return e;
     return transaction.commit();
 }
 
@@ -413,35 +435,15 @@ QString Repository::renameCategory(const QString &before, const QString &after) 
         return transaction.commit();
     }
 
-    DatabaseQuery query(db);
-    if (!query.prepare(QStringLiteral("UPDATE catalog_categories SET name=:after WHERE name=:before")))
-    {
-        return failed(query);
+    QStringList names; if(const auto e=categories(names);!e.isEmpty())return e;
+    QStringList affected;
+    for(const auto &name:names)if(name==before||name.startsWith(before+"/"))affected<<name;
+    for(const auto &name:affected){const auto target=after+name.mid(before.size());if(target.size()>60)return QStringLiteral("子分类完整名称超过60字符。");if(names.contains(target)&&!affected.contains(target))return QStringLiteral("目标分类已存在。");}
+    for(const auto &name:affected){
+        const auto target=after+name.mid(before.size()); DatabaseQuery q(db);
+        q.prepare("UPDATE catalog_categories SET name=? WHERE name=?");q.addBindValue(target);q.addBindValue(name);if(!q.exec())return failed(q);
+        q.prepare("UPDATE books SET category=? WHERE category=?");q.addBindValue(target);q.addBindValue(name);if(!q.exec())return failed(q);
     }
-    query.bindValue(QStringLiteral(":before"), before);
-    query.bindValue(QStringLiteral(":after"), after);
-    if (!query.exec())
-    {
-        return duplicateCategory(db, query.lastError())
-            ? QStringLiteral("目标分类名已存在，请使用其他名称。") : failed(query);
-    }
-    if (query.numRowsAffected() != 1)
-    {
-        return conflict;
-    }
-    query.finish();
-    if (!query.prepare(QStringLiteral("UPDATE books SET category=:after WHERE ")
-                       + exactMatch(db, QStringLiteral("category"), QStringLiteral(":before"))))
-    {
-        return failed(query);
-    }
-    query.bindValue(QStringLiteral(":before"), before);
-    query.bindValue(QStringLiteral(":after"), after);
-    if (!query.exec())
-    {
-        return failed(query);
-    }
-    query.finish();
     return transaction.commit();
 }
 
@@ -457,6 +459,8 @@ QString Repository::deleteCategory(const QString &name) const
     {
         return error;
     }
+    QStringList children; if(const auto e=categories(children);!e.isEmpty())return e;
+    for(const auto &child:children)if(child.startsWith(name+"/"))return QStringLiteral("请先处理子分类，再删除父分类。");
     DatabaseQuery query(db);
     if (!query.prepare(QStringLiteral("DELETE FROM catalog_categories WHERE name=:name "
                                       "AND NOT EXISTS(SELECT 1 FROM books WHERE ")

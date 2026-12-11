@@ -1,3 +1,4 @@
+#include <QMenu>
 #include "accounts/authentication.h"
 #include "accounts/login_page.h"
 #include "accounts/reader_pages.h"
@@ -309,10 +310,10 @@ private:
         signedIn->setTextFormat(Qt::PlainText);
         signedIn->setMaximumWidth(180);
         signedIn->setToolTip(session.displayName);
-        auto *avatar = new QLabel(isAdmin ? QStringLiteral("管") : QStringLiteral("读"));
+        auto *avatar = new QPushButton(isAdmin ? QStringLiteral("管") : QStringLiteral("读"));
         avatar->setObjectName(QStringLiteral("workspaceAvatar"));
         avatar->setFixedSize(32, 32);
-        avatar->setAlignment(Qt::AlignCenter);
+
         headerLayout->addWidget(workspaceLabel);
         headerLayout->addWidget(separator);
         headerLayout->addWidget(title);
@@ -330,8 +331,8 @@ private:
         auto *retryConnection = new QPushButton(QStringLiteral("重新连接"));
         retryConnection->setObjectName(QStringLiteral("connectionRetryWorkspace"));
         retryConnection->setProperty("linkButton",true);
-        headerLayout->addWidget(connectionBadge);
-        headerLayout->addWidget(retryConnection);
+        connectionBadge->setParent(workspace); connectionBadge->hide();
+        retryConnection->setParent(workspace); retryConnection->hide();
         auto *connectionTimer = new QTimer(workspace);
         const auto updateConnection = [connectionBadge] {
             QSqlQuery probe(QSqlDatabase::database());
@@ -354,7 +355,9 @@ private:
             });
         });
         headerLayout->addWidget(avatar);
-        headerLayout->addWidget(signedIn);
+        signedIn->setParent(workspace);signedIn->hide();
+        auto *accountMenu=new QMenu(avatar); auto *reconnect=accountMenu->addAction(QStringLiteral("重新连接"));
+        connect(reconnect,&QAction::triggered,retryConnection,&QPushButton::click); avatar->setMenu(accountMenu);
         body->addWidget(header);
 
         auto *content = new QWidget;

@@ -27,7 +27,7 @@ QWidget *createImportPage(const Accounts::Session &session)
 
     auto *title = new QLabel(QStringLiteral("图书导入"));
     title->setObjectName(QStringLiteral("pageTitle"));
-    auto *hint = new QLabel(QStringLiteral("用 CSV 批量添加书目。先预览，确认新增和重复的条目，再正式导入。"));
+    auto *hint = new QLabel(QStringLiteral("必填：书名、作者、册数、ISBN、出版社、出版日期（yyyy-MM-dd）。简介和分类可留空。先预览再导入。"));
     hint->setObjectName(QStringLiteral("pageHint"));
     hint->setWordWrap(true);
     layout->addWidget(title);

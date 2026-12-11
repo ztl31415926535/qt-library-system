@@ -1,3 +1,4 @@
+#include "category_picker.h"
 #include "../pages.h"
 #include "catalog.h"
 #include "dialogs.h"
@@ -57,13 +58,6 @@ public:
         titles->addWidget(subtitle);
         top->addLayout(titles, 1);
         if (admin) {
-            auto *categories = new QPushButton(QStringLiteral("分类维护"));
-            categories->setObjectName(QStringLiteral("manageCategories"));
-            top->addWidget(categories);
-            connect(categories, &QPushButton::clicked, this, [this] {
-                manageCategories(this, service); reloadCategories(); refresh();
-                if (this->circulation.dataChanged) this->circulation.dataChanged();
-            });
             auto *add = new QPushButton(QStringLiteral("＋ 新增图书"));
             add->setObjectName(QStringLiteral("addBook"));
             add->setProperty("primary", true);
@@ -87,7 +81,7 @@ public:
                 import->setEnabled(false);
                 const auto error=this->circulation.importCatalog(this);
                 import->setEnabled(true); reloadCategories(); refresh();
-                if (!error.isEmpty()) notice->setText(error);
+                if (!error.isEmpty()) { notice->setText(error); notice->show(); }
                 if (error.isEmpty() && this->circulation.dataChanged) this->circulation.dataChanged();
             });
         }
@@ -108,14 +102,14 @@ public:
         keyword = new QLineEdit;
         keyword->setObjectName(QStringLiteral("searchKeyword"));
         keyword->setAccessibleName(QStringLiteral("搜索关键词"));
-        keyword->setPlaceholderText(QStringLiteral("输入关键词，支持模糊查询…"));
+        keyword->setPlaceholderText(QStringLiteral("统一模糊搜索"));
         keyword->setClearButtonEnabled(true);
         auto *search = new QPushButton(QStringLiteral("查询"));
         search->setObjectName(QStringLiteral("searchBooks"));
         search->setProperty("primary", true);
         auto *reset = new QPushButton(QStringLiteral("重置"));
         reset->setObjectName(QStringLiteral("resetFilters"));
-        searchRow->addWidget(field);
+        field->setParent(this); field->hide();
         searchRow->addWidget(keyword, 1);
         searchRow->addWidget(search);
         searchRow->addWidget(reset);
@@ -133,7 +127,8 @@ public:
         layout->addLayout(advanced);
         auto *filters = new QHBoxLayout;
         filters->addWidget(new QLabel(QStringLiteral("分类")));
-        category = new QComboBox;
+        category = admin ? new CategoryPicker : new QComboBox;
+        if(auto *picker=dynamic_cast<CategoryPicker*>(category))picker->changed=[this]{reloadCategories();refresh();};
         category->setObjectName(QStringLiteral("categoryFilter"));
         category->setMinimumWidth(140);
         category->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -186,7 +181,7 @@ public:
         auto *actions = new QHBoxLayout;
         details = new QPushButton(QStringLiteral("查看详情"));
         details->setObjectName(QStringLiteral("bookDetails"));
-        actions->addWidget(details);
+        actions->addWidget(details); details->setVisible(!admin);
         edit = new QPushButton(QStringLiteral("编辑图书"));
         edit->setObjectName(QStringLiteral("editBook"));
         toggle = new QPushButton(QStringLiteral("下架图书"));
@@ -202,20 +197,20 @@ public:
         actions->addWidget(reserve);
         borrow->setVisible(!admin && static_cast<bool>(circulation.borrow));
         reserve->setVisible(!admin && static_cast<bool>(circulation.reserve));
-        edit->setVisible(admin);
-        toggle->setVisible(admin);
+        edit->hide();
+        toggle->hide();
         actions->addStretch();
         auto *tip = new QLabel(admin ? QStringLiteral("下架保留历史记录，可再次上架。")
             : QStringLiteral("选择图书后可查看详情，有效预约请在「我的预约」领取。"));
         tip->setProperty("role", "muted");
         tip->setWordWrap(true);
-        actions->addWidget(tip);
+        tip->setParent(this); tip->hide();
         layout->addLayout(actions);
         notice = new QLabel;
         notice->setObjectName(QStringLiteral("catalogNotice"));
         notice->setWordWrap(true);
         notice->setTextFormat(Qt::PlainText);
-        layout->addWidget(notice);
+        layout->addWidget(notice); notice->hide();
         timer = new QTimer(this);
         timer->setSingleShot(true);
         timer->setInterval(250);
@@ -235,7 +230,7 @@ public:
         connect(reload, &QPushButton::clicked, this, [this] { reloadCategories(); refresh(); });
         connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateActions(); });
         connect(details, &QPushButton::clicked, this, [this] { if (auto *book = selected()) showDetails(this, *book, admin); });
-        connect(table, &QTableView::doubleClicked, this, [this] { if (auto *book = selected()) showDetails(this, *book, admin); });
+        connect(table, &QTableView::doubleClicked, this, [this] { if(admin) edit->click(); else if (auto *book = selected()) showDetails(this, *book, admin); });
         connect(borrow, &QPushButton::clicked, this, [this]
         {
             performCirculation(this->circulation.borrow, QStringLiteral("借阅成功，可在「我的借阅」查看应还日。"));
@@ -428,6 +423,7 @@ private:
                     : QStringLiteral("暂无上架图书，管理员录入并上架后会显示在这里。"));
         notice->setText(!error.isEmpty() ? error : !stockError.isEmpty() ? stockError : !categoryError.isEmpty() ? categoryError
             : QStringLiteral("共 %1 种图书 · 点击列标题可排序 · 数据已刷新").arg(books.size()));
+        notice->setVisible(!error.isEmpty() || !stockError.isEmpty() || !categoryError.isEmpty());
         updateActions();
     }
     bool admin;

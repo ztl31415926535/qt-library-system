@@ -25,7 +25,7 @@ QString Service::validateCategory(const QString &name) const
 }
 
 QString Service::save(const Book *before, const QString &title, const QString &author,
-                      const QString &category, int total, qint64 &id) const
+                      const QString &category, int total, qint64 &id, int active, const Publication *publication) const
 {
     if (!admin) return denied();
     if (title.trimmed().isEmpty() || title.trimmed().size() > 120) return QStringLiteral("书名不能为空，且不能超过 120 个字符。");
@@ -39,6 +39,8 @@ QString Service::save(const Book *before, const QString &title, const QString &a
     book.title = title.trimmed();
     book.author = author.trimmed();
     book.category = category.isNull() ? QStringLiteral("") : category;
+    if(publication){book.publication=*publication;book.writePublication=true;}
+    if(active >= 0) book.active = active != 0;
     book.total = total;
     book.available = total - borrowed;
     if (!before) return repository.insert(book, id);
@@ -59,13 +61,17 @@ QString Service::addCategory(const QString &name) const
 {
     if (!admin) return denied();
     if (const auto error = categoryNameError(name); !error.isEmpty()) return error;
-    return repository.addCategory(name.trimmed());
+    const auto path=name.trimmed();
+    for(const auto &part:path.split('/'))if(part.trimmed().isEmpty())return QStringLiteral("分类路径不能包含空名称。");
+    if(path.contains('/')){QStringList names;const auto e=repository.categories(names);if(!e.isEmpty())return e;if(!names.contains(path.section('/',0,-2)))return QStringLiteral("父分类不存在，请先创建父分类。");}
+    return repository.addCategory(path);
 }
 
 QString Service::renameCategory(const QString &before, const QString &after) const
 {
     if (!admin) return denied();
     if (const auto error = categoryNameError(after); !error.isEmpty()) return error;
+    if(after.trimmed().startsWith(before+"/"))return QStringLiteral("不能把分类移入自己的子分类。");
     return repository.renameCategory(before, after.trimmed());
 }
 

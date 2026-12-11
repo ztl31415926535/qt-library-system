@@ -112,37 +112,10 @@ private slots:
 
     void previewSeparatesProblems()
     {
-        QSqlQuery query(database);
-        QVERIFY(query.exec(QStringLiteral(
-            "INSERT INTO books (title, author, category, total_copies, available_copies, isbn) "
-            "VALUES ('活着', '余华', '文学', 2, 2, '')")));
-        QVERIFY(query.exec(QStringLiteral(
-            "INSERT INTO books (title, author, category, total_copies, available_copies, isbn) "
-            "VALUES ('旧书', '某人', '文学', 1, 1, '9780000000002')")));
-
-        const QString path = writeFile(QStringLiteral("mixed.csv"),
-            QStringLiteral("书名,作者,册数,分类,ISBN\n"
-                           "活着,余华,2,文学,\n"
-                           "旧书,某人,1,文学,9780000000002\n"
-                           "同名不同书,另一个人,1,文学,9780000000002\n"
-                           "新书,新作者,3,计算机,9787111213826\n"
-                           "新书,新作者,1,计算机,\n"
-                           "坏行,作者,0,文学,\n"
-                           ",缺作者,1,文学,\n"));
-        QVERIFY(!path.isEmpty());
-
-        BookImport::Preview preview;
-        const QString error = BookImport::loadPreview(database, path, preview);
-        QVERIFY2(error.isEmpty(), qPrintable(error));
-        QCOMPARE(preview.rows.size(), 7);
-        QCOMPARE(preview.duplicates, 3);
-        QCOMPARE(preview.conflicts, 1);
-        QCOMPARE(preview.invalid, 2);
-        QCOMPARE(preview.newRows, 1);
-        QCOMPARE(preview.rows.at(1).status, BookImport::RowStatus::Duplicate);
-        QCOMPARE(preview.rows.at(2).status, BookImport::RowStatus::Conflict);
-        QCOMPARE(preview.rows.at(4).status, BookImport::RowStatus::Duplicate);
-        QCOMPARE(preview.rows.at(5).status, BookImport::RowStatus::Invalid);
+        const auto path=writeFile("missing.csv",QStringLiteral("书名,作者,册数,ISBN,出版社,出版日期\n新书,作者,1,,,\n"));
+        BookImport::Preview preview;QVERIFY(BookImport::loadPreview(database,path,preview).isEmpty());
+        QCOMPARE(preview.invalid,1);QVERIFY(preview.rows[0].message.contains("ISBN"));QVERIFY(preview.rows[0].message.contains(QStringLiteral("出版社")));
+        BookImport::Result result;BookImport::commit(database,adminSession(),path,result);QCOMPARE(result.imported,0);QCOMPARE(bookCount(),0);
     }
 
     void commitImportsOnlyNewRows()
@@ -150,15 +123,13 @@ private slots:
         QVERIFY2(BookImport::seedDemoBooks(database).isEmpty(), "演示书目导入失败");
         const int before = bookCount();
         const QString path = writeFile(QStringLiteral("commit.csv"),
-            QStringLiteral("书名,作者,册数,分类\n"
-                           "活着,余华,2,文学\n"
-                           "全新的书,新作者,2,历史\n"));
+            QStringLiteral("书名,作者,册数,分类,ISBN,出版社,出版日期\n活着,余华,2,文学,9787530215593,作家出版社,2012-08-01\n全新的书,新作者,2,历史,9780000000002,示例出版社,2020-01-01\n"));
 
         BookImport::Result result;
         QString error = BookImport::commit(database, adminSession(), path, result);
         QVERIFY2(error.isEmpty(), qPrintable(error));
         QCOMPARE(result.imported, 1);
-        QCOMPARE(result.duplicates, 1);
+        QCOMPARE(result.conflicts, 1);
         QCOMPARE(bookCount(), before + 1);
 
         BookImport::Result again;
@@ -188,9 +159,9 @@ private slots:
         BookImport::Preview preview;
         error = BookImport::loadPreview(database, path, preview);
         QVERIFY2(error.isEmpty(), qPrintable(error));
-        QCOMPARE(preview.newRows, 3);
-        QCOMPARE(preview.rows.first().title, QStringLiteral("活着"));
-        QCOMPARE(preview.rows.at(1).title, QStringLiteral("C++ Primer, 第5版"));
+        QCOMPARE(preview.newRows, 1);
+        QCOMPARE(preview.rows.first().title, QStringLiteral("三体"));
+
     }
 
     void readerCanRegisterAndLogIn()

@@ -702,11 +702,11 @@ private:
         const QList<QPair<QString,QLineEdit*>> inputs{{QStringLiteral("书名"),titlePart},{QStringLiteral("作者"),authorPart},{QStringLiteral("分类"),categoryPart}};
         for (int i=0;i<inputs.size();++i) {
             inputs[i].second->setAccessibleName(inputs[i].first); inputs[i].second->setClearButtonEnabled(true);
-            advanced->addWidget(new QLabel(inputs[i].first),i,0); advanced->addWidget(inputs[i].second,i,1);
+            inputs[i].second->setParent(this); inputs[i].second->hide();
             connect(inputs[i].second,&QLineEdit::returnPressed,this,[this]{runSearch(false);});
         }
         searchAvailable=new QCheckBox(QStringLiteral("只看可借")); searchAvailable->setObjectName("searchAvailableOnly");
-        advanced->addWidget(searchAvailable,2,2);
+        advanced->addWidget(searchAvailable,0,0);
         search->content->addLayout(advanced);
         auto *semantic =
             sectionHeader(search->content, QStringLiteral("搜索结果"), QStringLiteral("自然语言搜索"), "naturalSearch");

@@ -1,3 +1,5 @@
+#include <QPlainTextEdit>
+#include <QDate>
 #include <QSqlRecord>
 #include "dialogs.h"
 #include "integration.h"
@@ -87,7 +89,29 @@ qint64 editBook(QWidget *parent, const Service &service, const Book *before)
     form->addRow(QStringLiteral("作者 *"), author);
     form->addRow(QStringLiteral("分类"), category);
     form->addRow(QStringLiteral("总册数 *"), total);
-    layout->addLayout(form);
+    auto *active = new QComboBox;
+    active->setObjectName("bookActive"); active->addItems({QStringLiteral("已上架"),QStringLiteral("已下架")});
+    active->setCurrentIndex(before && !before->active ? 1 : 0);
+    form->addRow(QStringLiteral("上架状态"),active);
+    Publication publication;
+    const auto db=QSqlDatabase::database();
+    const bool canEditPublication=db.record("books").contains("isbn");
+    if(before && canEditPublication){
+        DatabaseQuery q(db);
+        q.prepare("SELECT isbn,publisher,published_at,summary FROM books WHERE id=?");q.addBindValue(before->id);
+        if(q.exec()&&q.next())publication={q.value(0).toString(),q.value(1).toString(),q.value(2).toString(),q.value(3).toString()};
+        if(db.tables().contains("reader_book_metadata")){
+            q.prepare("SELECT isbn,publisher,publication_date,description FROM reader_book_metadata WHERE book_id=?");q.addBindValue(before->id);
+            if(q.exec()&&q.next())publication={q.value(0).toString(),q.value(1).toString(),q.value(2).toString(),q.value(3).toString()};
+        }
+    }
+    auto *isbn=new QLineEdit(publication.isbn);auto *publisher=new QLineEdit(publication.publisher);auto *date=new QLineEdit(publication.date);
+    auto *summary=new QPlainTextEdit(publication.summary);summary->setMaximumHeight(90);
+    isbn->setObjectName("bookIsbn");publisher->setObjectName("bookPublisher");date->setObjectName("bookPublicationDate");summary->setObjectName("bookSummary");
+    form->addRow(QStringLiteral("ISBN"),isbn);form->addRow(QStringLiteral("出版社"),publisher);form->addRow(QStringLiteral("出版日期"),date);form->addRow(QStringLiteral("简介"),summary);
+    for(auto *input:{isbn,publisher,date})input->setEnabled(canEditPublication);summary->setEnabled(canEditPublication);
+    auto *body=new QWidget;body->setLayout(form);auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setWidget(body);layout->addWidget(scroll,1);dialog.resize(650,760);
+
     const int borrowed = before ? before->total - before->available : 0;
     auto *stock = new QLabel;
     stock->setWordWrap(true);
@@ -119,7 +143,8 @@ qint64 editBook(QWidget *parent, const Service &service, const Book *before)
     QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
     qint64 savedId = 0;
     QObject::connect(save, &QPushButton::clicked, &dialog, [&] {
-        const auto result = service.save(before, title->text(), author->text(), category->currentData().toString(), total->value(), savedId);
+        publication={isbn->text().trimmed(),publisher->text().trimmed(),date->text().trimmed(),summary->toPlainText().trimmed()};
+        const auto result = service.save(before, title->text(), author->text(), category->currentData().toString(), total->value(), savedId, active->currentIndex()==0 ? 1 : 0, canEditPublication?&publication:nullptr);
         if (!result.isEmpty()) { error->setText(result); return; }
         dialog.accept();
     });

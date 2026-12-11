@@ -1,3 +1,4 @@
+#include "dialogs.h"
 #include "catalog.h"
 #include "database.h"
 #include "pages.h"
@@ -298,7 +299,8 @@ private slots:
             QCOMPARE(list->item(0)->text(), QStringLiteral("小说"));
             dialog->accept();
         });
-        widget<QPushButton>(page.get(), "manageCategories")->click();
+        Catalog::manageCategories(page.get(), Service(true,db));
+        widget<QPushButton>(page.get(),"refreshBooks")->click();
         QVERIFY(widget<QComboBox>(page.get(), "categoryFilter")->findText(QStringLiteral("小说")) >= 0);
         auto *table = widget<QTableView>(page.get(), "bookTable"); table->selectRow(0);
         QTimer::singleShot(0, this, [] {
@@ -314,6 +316,35 @@ private slots:
         widget<QPushButton>(page.get(), "toggleBook")->click();
         QVERIFY(!book(id).active);
         QCOMPARE(widget<QPushButton>(page.get(), "toggleBook")->text(), QStringLiteral("重新上架"));
+    }
+    void publicationAndFuzzySearch()
+    {
+        for(const auto &field:{"isbn","publisher","published_at","summary"})sql(QStringLiteral("ALTER TABLE books ADD COLUMN %1 TEXT NOT NULL DEFAULT ''").arg(field));
+        Service admin(true,db);qint64 id=0;
+        Publication p{QStringLiteral("9787536692930"),QStringLiteral("重庆出版社"),QStringLiteral("2008-01-01"),QStringLiteral("简介")};
+        QVERIFY(admin.save(nullptr,QStringLiteral("三体"),QStringLiteral("刘慈欣"),{},3,id,1,&p).isEmpty());
+        Filter f;f.keyword=QStringLiteral("重庆");QVector<Book> results;
+        QVERIFY(admin.list(f,results).isEmpty());QCOMPARE(results.size(),1);
+        f.keyword=QStringLiteral("669293");QVERIFY(admin.list(f,results).isEmpty());QCOMPARE(results.size(),1);
+        f.keyword=QStringLiteral("%'");QVERIFY(admin.list(f,results).isEmpty());QCOMPARE(results.size(),0);
+        const auto before=book(id);Publication next=p;next.publisher=QStringLiteral("修改出版社");
+        QVERIFY(admin.save(&before,before.title,before.author,before.category,2,id,0,&next).isEmpty());
+        QVERIFY(!book(id).active);QCOMPARE(book(id).total,2);
+    }
+    void categoryHierarchyAndCombinedEdit()
+    {
+        Service admin(true,db);
+        QVERIFY(admin.addCategory(QStringLiteral("历史")).isEmpty());
+        QVERIFY(admin.addCategory(QStringLiteral("历史/中国史")).isEmpty());
+        const auto id=add(QStringLiteral("历史入门"),3,QStringLiteral("历史/中国史"));
+        Filter f;f.category=QStringLiteral("历史");QVector<Book> found;
+        QVERIFY(admin.list(f,found).isEmpty());QCOMPARE(found.size(),1);
+        QVERIFY(!admin.deleteCategory(QStringLiteral("历史")).isEmpty());
+        QVERIFY(admin.renameCategory(QStringLiteral("历史"),QStringLiteral("史学")).isEmpty());
+        QCOMPARE(book(id).category,QStringLiteral("史学/中国史"));
+        const auto snapshot=book(id);qint64 saved=0;
+        QVERIFY(admin.save(&snapshot,QStringLiteral("修改书名"),snapshot.author,snapshot.category,4,saved,0).isEmpty());
+        QVERIFY(!book(id).active);QCOMPARE(book(id).total,4);
     }
     void combinedFiltersAndStockBreakdown()
     {

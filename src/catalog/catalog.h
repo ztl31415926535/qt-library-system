@@ -6,6 +6,7 @@
 
 namespace Catalog {
 
+struct Publication { QString isbn, publisher, date, summary; };
 struct Book {
     qint64 id = 0;
     QString title;
@@ -14,6 +15,8 @@ struct Book {
     int total = 1;
     int available = 1;
     bool active = true;
+    Publication publication;
+    bool writePublication = false;
 };
 
 struct Filter {
@@ -49,7 +52,7 @@ public:
     QString list(const Filter &filter, QVector<Book> &books) const;
     QString categories(QStringList &names) const;
     QString save(const Book *before, const QString &title, const QString &author,
-                 const QString &category, int total, qint64 &id) const;
+                 const QString &category, int total, qint64 &id, int active = -1, const Publication *publication = nullptr) const;
     QString setActive(const Book &before, bool active) const;
     QString addCategory(const QString &name) const;
     QString renameCategory(const QString &before, const QString &after) const;
