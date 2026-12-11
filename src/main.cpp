@@ -1,6 +1,8 @@
 #include "accounts/authentication.h"
 #include "accounts/login_page.h"
 #include "accounts/reader_pages.h"
+#include "accounts/reader_identity.h"
+#include "accounts/reader_profile.h"
 #include "catalog/discovery.h"
 #include "database.h"
 #include "import/import_page.h"
@@ -20,6 +22,12 @@
 #include <QApplication>
 #include <QSqlQuery>
 #include <QDialog>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QLineEdit>
+#include <QRegularExpression>
+#include <QShortcut>
+#include <QSignalBlocker>
 #include <QFile>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -38,6 +46,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <memory>
 #include <optional>
 
 namespace
@@ -126,9 +135,16 @@ protected:
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
         const bool selected = option.state.testFlag(QStyle::State_Selected);
-        const QRectF row = QRectF(option.rect).adjusted(1, 0, -1, -7);
+        const bool divider = option.widget && option.widget->property("readerNavigation").toBool()
+            && index.data(Qt::UserRole).toString() == QStringLiteral("profile");
+        const QRectF row = QRectF(option.rect).adjusted(1, divider ? 7 : 0, -1, -7);
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
+        if (divider)
+        {
+            painter->setPen(QColor(QStringLiteral("#DCE4EE")));
+            painter->drawLine(QLineF(row.left() + 8, row.top() - 7, row.right() - 8, row.top() - 7));
+        }
         painter->setPen(Qt::NoPen);
         if (selected || option.state.testFlag(QStyle::State_MouseOver))
         {
@@ -155,6 +171,52 @@ protected:
         painter->restore();
     }
 };
+
+struct ReaderRoutes
+{
+    QHash<QString, QWidget *> pages;
+    QWidget *discovery = nullptr;
+    QWidget *assistant = nullptr;
+    QString active;
+    QString assistantSource;
+    QString lastQuery;
+    QElapsedTimer lastSearch;
+};
+
+QIcon readerIcon(const QString &name)
+{
+    QPixmap pixmap(48, 48);
+    pixmap.setDevicePixelRatio(2);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    paintIcon(painter, QRectF(0, 0, 24, 24), name, QColor(QStringLiteral("#416BA5")));
+    return QIcon(pixmap);
+}
+
+QWidget *readerSecondaryPage(const QString &name, QWidget *content, const std::function<void()> &back)
+{
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(10);
+    auto *breadcrumb = new QHBoxLayout;
+    auto *location = new QLabel(QStringLiteral("个人信息 / %1").arg(name));
+    location->setProperty("readerText", "body");
+    location->setObjectName(QStringLiteral("readerProfileBreadcrumb"));
+    breadcrumb->addWidget(location);
+    breadcrumb->addStretch();
+    auto *button = new QPushButton(QStringLiteral("返回个人信息"));
+    button->setObjectName(QStringLiteral("readerProfileBack"));
+    breadcrumb->addWidget(button);
+    layout->addLayout(breadcrumb);
+    layout->addWidget(content, 1);
+    QObject::connect(button, &QPushButton::clicked, page, back);
+    auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), page);
+    escape->setContext(Qt::WidgetWithChildrenShortcut);
+    QObject::connect(escape, &QShortcut::activated, page, back);
+    return page;
+}
 
 QWidget *recordPage(const QString &name, QWidget *records)
 {
@@ -219,7 +281,9 @@ private:
             return;
         }
         const int margin = width() < 1100 ? 16 : width() < 1280 ? 24 : 28;
-        navigation->setFixedWidth(width() < 1100 ? 184 : width() < 1280 ? 192 : 216);
+        const bool reader = centralWidget()->property("readerWorkspace").toBool();
+        navigation->setFixedWidth(reader ? (width() < 1100 ? 200 : 216)
+                                         : (width() < 1100 ? 184 : width() < 1280 ? 192 : 216));
         content->layout()->setContentsMargins(margin, 20, margin, 20);
     }
 
@@ -270,6 +334,7 @@ private:
         const bool isAdmin = session.role == Role::Admin;
         auto *workspace = new QWidget;
         workspace->setObjectName(QStringLiteral("workspace"));
+        workspace->setProperty("readerWorkspace", !isAdmin);
         auto *layout = new QHBoxLayout(workspace);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
@@ -297,6 +362,11 @@ private:
         navigation->setAccessibleName(QStringLiteral("功能导航"));
         navigation->setItemDelegate(new NavigationDelegate(navigation));
         navigation->setMouseTracking(true);
+        if (!isAdmin)
+        {
+            navigation->setProperty("readerNavigation", true);
+            navigation->setSpacing(2);
+        }
         navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         navigation->setTextElideMode(Qt::ElideNone);
         navigationLayout->addWidget(navigation, 1);
@@ -318,6 +388,14 @@ private:
         divider->setFixedHeight(1);
         navigationLayout->addWidget(divider);
         navigationLayout->addSpacing(12);
+        if (!isAdmin && !demoDirectory.isEmpty())
+        {
+            auto *demo = new QLabel(QStringLiteral("演示数据"));
+            demo->setObjectName(QStringLiteral("readerDemoBadge"));
+            demo->setAlignment(Qt::AlignCenter);
+            navigationLayout->addWidget(demo);
+            navigationLayout->addSpacing(8);
+        }
         navigationLayout->addWidget(logout);
         layout->addWidget(navigationPane);
 
@@ -327,14 +405,10 @@ private:
         layout->addLayout(body, 1);
         auto *header = new QWidget;
         header->setObjectName(QStringLiteral("workspaceHeader"));
-        header->setFixedHeight(64);
+        header->setFixedHeight(isAdmin ? 64 : 84);
         auto *headerLayout = new QHBoxLayout(header);
         headerLayout->setContentsMargins(28, 0, 28, 0);
         headerLayout->setSpacing(12);
-        auto *workspaceLabel = new QLabel(isAdmin ? QStringLiteral("馆务工作台") : QStringLiteral("读者工作台"));
-        workspaceLabel->setProperty("muted", true);
-        auto *separator = new QLabel(QStringLiteral("/"));
-        separator->setProperty("muted", true);
         auto *title = new QLabel;
         title->setObjectName(QStringLiteral("workspaceBreadcrumb"));
         auto *signedIn = new QLabel(session.displayName);
@@ -342,52 +416,148 @@ private:
         signedIn->setTextFormat(Qt::PlainText);
         signedIn->setMaximumWidth(180);
         signedIn->setToolTip(session.displayName);
-        auto *avatar = new QLabel(isAdmin ? QStringLiteral("管") : QStringLiteral("读"));
-        avatar->setObjectName(QStringLiteral("workspaceAvatar"));
-        avatar->setFixedSize(32, 32);
-        avatar->setAlignment(Qt::AlignCenter);
-        headerLayout->addWidget(workspaceLabel);
-        headerLayout->addWidget(separator);
-        headerLayout->addWidget(title);
-        headerLayout->addStretch(1);
-        if (!demoDirectory.isEmpty())
-        {
-            auto *badge = new QLabel(QStringLiteral("演示数据"));
-            badge->setObjectName(QStringLiteral("workspaceBadge"));
-            badge->setFixedHeight(25);
-            headerLayout->addWidget(badge, 0, Qt::AlignVCenter);
-            headerLayout->addSpacing(12);
-        }
         auto *connectionBadge = new QLabel;
         connectionBadge->setObjectName(QStringLiteral("connectionBadge"));
         auto *retryConnection = new QPushButton(QStringLiteral("重新连接"));
         retryConnection->setObjectName(QStringLiteral("connectionRetryWorkspace"));
-        retryConnection->setProperty("linkButton",true);
-        headerLayout->addWidget(connectionBadge);
-        headerLayout->addWidget(retryConnection);
+
+        QLineEdit *searchInput = nullptr;
+        QPushButton *searchButton = nullptr;
+        QPushButton *assistantButton = nullptr;
+        QPushButton *accountButton = nullptr;
+        QPushButton *connectionWarning = nullptr;
+        QDialog *diagnostic = nullptr;
+        if (isAdmin)
+        {
+            auto *workspaceLabel = new QLabel(QStringLiteral("馆务工作台"));
+            workspaceLabel->setProperty("muted", true);
+            auto *separator = new QLabel(QStringLiteral("/"));
+            separator->setProperty("muted", true);
+            headerLayout->addWidget(workspaceLabel);
+            headerLayout->addWidget(separator);
+            headerLayout->addWidget(title);
+            headerLayout->addStretch(1);
+            if (!demoDirectory.isEmpty())
+            {
+                auto *badge = new QLabel(QStringLiteral("演示数据"));
+                badge->setObjectName(QStringLiteral("workspaceBadge"));
+                badge->setFixedHeight(25);
+                headerLayout->addWidget(badge, 0, Qt::AlignVCenter);
+                headerLayout->addSpacing(12);
+            }
+            retryConnection->setProperty("linkButton", true);
+            headerLayout->addWidget(connectionBadge);
+            headerLayout->addWidget(retryConnection);
+            auto *avatar = new QLabel(QStringLiteral("管"));
+            avatar->setObjectName(QStringLiteral("workspaceAvatar"));
+            avatar->setFixedSize(32, 32);
+            avatar->setAlignment(Qt::AlignCenter);
+            headerLayout->addWidget(avatar);
+            headerLayout->addWidget(signedIn);
+        }
+        else
+        {
+            title->setParent(header);
+            title->hide();
+            assistantButton = new QPushButton(readerIcon(QStringLiteral("assistant")), QStringLiteral("AI 馆长"));
+            assistantButton->setObjectName(QStringLiteral("globalAssistant"));
+            assistantButton->setMinimumHeight(48);
+            assistantButton->setIconSize(QSize(24, 24));
+            searchInput = new QLineEdit;
+            searchInput->setObjectName(QStringLiteral("globalSearchInput"));
+            searchInput->setAccessibleName(QStringLiteral("馆藏搜索或向 AI 馆长提问"));
+            searchInput->setPlaceholderText(QStringLiteral("搜索书名、作者、ISBN，或向 AI 馆长提问…"));
+            searchInput->setClearButtonEnabled(true);
+            searchInput->setMaxLength(256);
+            searchInput->setMinimumHeight(48);
+            searchButton = new QPushButton(QStringLiteral("搜索"));
+            searchButton->setObjectName(QStringLiteral("globalSearchButton"));
+            searchButton->setMinimumWidth(104);
+            searchButton->setFixedHeight(52);
+            searchButton->setProperty("primary", true);
+            searchButton->setEnabled(false);
+            connect(searchInput, &QLineEdit::textChanged, searchButton, [searchButton](const QString &value)
+            {
+                searchButton->setEnabled(!value.trimmed().isEmpty());
+            });
+            headerLayout->addWidget(assistantButton);
+            headerLayout->addWidget(searchInput, 1);
+            headerLayout->addWidget(searchButton);
+
+            diagnostic = new QDialog(workspace);
+            diagnostic->setObjectName(QStringLiteral("readerConnectionDialog"));
+            diagnostic->setWindowTitle(QStringLiteral("连接诊断"));
+            diagnostic->setMinimumWidth(340);
+            auto *diagnosticLayout = new QVBoxLayout(diagnostic);
+            diagnosticLayout->setContentsMargins(22, 22, 22, 22);
+            diagnosticLayout->addWidget(connectionBadge);
+            if (!demoDirectory.isEmpty())
+            {
+                diagnosticLayout->addWidget(new QLabel(QStringLiteral("演示数据 · 隔离数据库")));
+            }
+            auto *diagnosticActions = new QHBoxLayout;
+            diagnosticActions->addStretch();
+            auto *close = new QPushButton(QStringLiteral("关闭"));
+            diagnosticActions->addWidget(close);
+            diagnosticActions->addWidget(retryConnection);
+            diagnosticLayout->addLayout(diagnosticActions);
+            connect(close, &QPushButton::clicked, diagnostic, &QDialog::reject);
+            connectionWarning = new QPushButton(QStringLiteral("连接异常"));
+            connectionWarning->setObjectName(QStringLiteral("readerConnectionWarning"));
+            connectionWarning->setMinimumHeight(42);
+            connectionWarning->hide();
+            connect(connectionWarning, &QPushButton::clicked, diagnostic, &QDialog::open);
+            headerLayout->addWidget(connectionWarning);
+
+            headerLayout->addSpacing(8);
+            accountButton = new QPushButton;
+            accountButton->setObjectName(QStringLiteral("readerAccountButton"));
+            accountButton->setAccessibleName(QStringLiteral("打开个人信息"));
+            accountButton->setFixedSize(44, 44);
+            accountButton->setIconSize(QSize(38, 38));
+            headerLayout->addWidget(accountButton);
+            signedIn->setMaximumWidth(110);
+            signedIn->setMinimumWidth(0);
+            headerLayout->addWidget(signedIn, 0);
+        }
         auto *connectionTimer = new QTimer(workspace);
-        const auto updateConnection = [connectionBadge] {
+        const auto updateConnection = [connectionBadge, connectionWarning]
+        {
             QSqlQuery probe(QSqlDatabase::database());
             const bool ok = probe.exec(QStringLiteral("SELECT 1"));
-            if (ok) markDatabaseRefresh();
+            if (ok)
+            {
+                markDatabaseRefresh();
+            }
             const auto state = databaseState();
             connectionBadge->setText(!ok ? QStringLiteral("连接异常")
                 : state.mode == DatabaseMode::Shared ? QStringLiteral("共享数据库已连接") : QStringLiteral("本地数据库已连接"));
             connectionBadge->setToolTip(QStringLiteral("最近成功检查：%1").arg(state.refreshedAt.toString(QStringLiteral("HH:mm:ss"))));
+            if (connectionWarning)
+            {
+                connectionWarning->setVisible(!ok);
+            }
         };
-        connect(connectionTimer,&QTimer::timeout,workspace,updateConnection);
-        connectionTimer->start(30000);
+        connect(connectionTimer, &QTimer::timeout, workspace, updateConnection);
+        if (connectionWarning)
+        {
+            connectionTimer->setInterval(5000);
+        }
+        else
+        {
+            connectionTimer->setInterval(30000);
+        }
+        connectionTimer->start();
         updateConnection();
-        connect(retryConnection,&QPushButton::clicked,workspace,[this] {
-            // Destroy all pages holding database handles before login-page reconnection.
-            QTimer::singleShot(0,this,[this] {
+        connect(retryConnection, &QPushButton::clicked, workspace, [this]
+        {
+            QTimer::singleShot(0, this, [this]
+            {
                 delete takeCentralWidget();
                 const auto error = openWorkspaceDatabase(true);
-                showLogin(error.isEmpty()?QStringLiteral("连接已恢复，请重新登录。"):error);
+                showLogin(error.isEmpty() ? QStringLiteral("连接已恢复，请重新登录。") : error);
             });
         });
-        headerLayout->addWidget(avatar);
-        headerLayout->addWidget(signedIn);
         body->addWidget(header);
 
         auto *content = new QWidget;
@@ -484,116 +654,291 @@ private:
             {
                 return ReaderFavorites::setFavorite(database, session, id, favorite);
             };
-            auto *discovery = createDiscoveryPage(database, session, catalogActions,
-                [navigate] { navigate(QStringLiteral("reservations")); },
-                [navigate] { navigate(QStringLiteral("ranking")); });
-            const auto openDiscovery = [navigate, discovery]
+            auto routes = std::make_shared<ReaderRoutes>();
+            const auto showReaderRoute = [this, routes, navigation, pages, workspace, session](const QString &id)
             {
-                showDiscoveryHome(discovery);
-                navigate(QStringLiteral("discovery"));
+                auto *page = routes->pages.value(id);
+                if (!page)
+                {
+                    return;
+                }
+                const auto error = Accounts::validateSession(QSqlDatabase::database(), session);
+                QSqlQuery probe(QSqlDatabase::database());
+                if (!error.isEmpty() && probe.exec(QStringLiteral("SELECT 1")))
+                {
+                    QTimer::singleShot(0, this, [this, error] { showLogin(error); });
+                    return;
+                }
+                const QString owner = (id == QStringLiteral("loans") || id == QStringLiteral("reservations")
+                    || id == QStringLiteral("calendar")) ? QStringLiteral("profile") : id;
+                const QSignalBlocker select(navigation);
+                for (int row = 0; row < navigation->count(); ++row)
+                {
+                    if (navigation->item(row)->data(Qt::UserRole).toString() == owner)
+                    {
+                        navigation->setCurrentRow(row);
+                        break;
+                    }
+                }
+                const bool changed = routes->active != id;
+                routes->active = id;
+                pages->setCurrentWidget(page);
+                workspace->setProperty("readerRoute", id);
+                if (changed && (id == QStringLiteral("loans") || id == QStringLiteral("reservations")))
+                {
+                    refreshCirculation(page);
+                }
             };
-            const auto openBookFrom = [navigate, discovery](const QString &source, qint64 id)
+            const auto openAssistant = [routes, showReaderRoute, searchInput](const QString &query)
             {
-                openReaderBookDetail(discovery, id, [navigate, source] { navigate(source); });
-                navigate(QStringLiteral("discovery"));
+                if (routes->active != QStringLiteral("assistant") && routes->active != QStringLiteral("assistantDetail"))
+                {
+                    routes->assistantSource = routes->active;
+                }
+                showReaderRoute(QStringLiteral("assistant"));
+                if (!query.isEmpty())
+                {
+                    searchInput->setText(query);
+                    ReaderAssistant::submitQuestion(routes->assistant, query);
+                }
             };
+            const auto openSearch = [routes, showReaderRoute, searchInput](const QString &query)
+            {
+                const QString text = query.trimmed();
+                if (text.isEmpty())
+                {
+                    searchInput->setFocus();
+                    return;
+                }
+                QString source = routes->active;
+                if (source == QStringLiteral("assistant") && routes->assistantSource == QStringLiteral("search"))
+                {
+                    source = QStringLiteral("search");
+                }
+                searchInput->setText(text);
+                if (source == QStringLiteral("discovery") || source == QStringLiteral("search"))
+                {
+                    showReaderSearch(routes->discovery, text,
+                        source == QStringLiteral("discovery")
+                            ? std::function<void()>([showReaderRoute] { showReaderRoute(QStringLiteral("discovery")); })
+                            : std::function<void()>());
+                }
+                else
+                {
+                    showReaderSearch(routes->discovery, text, [showReaderRoute, source] { showReaderRoute(source); });
+                }
+                showReaderRoute(QStringLiteral("search"));
+            };
+            const auto openDiscovery = [routes, showReaderRoute]
+            {
+                showDiscoveryHome(routes->discovery);
+                showReaderRoute(QStringLiteral("discovery"));
+            };
+            const auto openBookFrom = [routes, showReaderRoute](const QString &source, qint64 id)
+            {
+                openReaderBookDetail(routes->discovery, id, [showReaderRoute, source] { showReaderRoute(source); });
+                showReaderRoute(source == QStringLiteral("assistant") ? QStringLiteral("assistantDetail") : QStringLiteral("detail"));
+            };
+            routes->discovery = createDiscoveryPage(database, session, catalogActions,
+                [showReaderRoute] { showReaderRoute(QStringLiteral("reservations")); },
+                openAssistant, [searchInput]
+                {
+                    searchInput->clear();
+                    searchInput->setFocus();
+                });
+            routes->assistant = ReaderAssistant::createPage(database,
+                [openBookFrom](qint64 id) { openBookFrom(QStringLiteral("assistant"), id); }, openSearch);
+            auto *assistantShell = new QWidget;
+            auto *assistantLayout = new QVBoxLayout(assistantShell);
+            assistantLayout->setContentsMargins(0, 0, 0, 0);
+            auto *assistantBack = new QPushButton(QStringLiteral("‹  返回上一页"));
+            assistantBack->setObjectName(QStringLiteral("assistantBack"));
+            assistantBack->setProperty("readerLink", true);
+            assistantLayout->addWidget(assistantBack, 0, Qt::AlignLeft);
+            assistantLayout->addWidget(routes->assistant, 1);
+            const auto leaveAssistant = [routes, showReaderRoute]
+            {
+                showReaderRoute(routes->assistantSource.isEmpty() ? QStringLiteral("home") : routes->assistantSource);
+            };
+            connect(assistantBack, &QPushButton::clicked, assistantShell, leaveAssistant);
+            auto *closeAssistant = new QShortcut(QKeySequence(Qt::Key_Escape), assistantShell);
+            closeAssistant->setContext(Qt::WidgetWithChildrenShortcut);
+            connect(closeAssistant, &QShortcut::activated, assistantShell, leaveAssistant);
+
             auto *loans = createLoansPage(database, session, openDiscovery);
             auto *reservations = createServicesPage(database, session, openDiscovery);
-            auto *assistant = ReaderAssistant::createPage(database,
-                [openBookFrom](qint64 id)
-                {
-                    openBookFrom(QStringLiteral("assistant"), id);
-                }, catalogActions.synchronizeStock);
-            const auto openRecord = [navigate, loans, reservations](const ReaderEvents::Event &event)
+            const auto openRecord = [showReaderRoute, loans, reservations](const ReaderEvents::Event &event)
             {
                 if (event.kind == ReaderEvents::Kind::Pickup)
                 {
-                    navigate(QStringLiteral("reservations"));
+                    showReaderRoute(QStringLiteral("reservations"));
                     focusReaderReservation(reservations, event.recordId, event.deadlineUtc);
                 }
                 else
                 {
-                    navigate(QStringLiteral("loans"));
+                    showReaderRoute(QStringLiteral("loans"));
                     focusReaderLoan(loans, event.recordId, event.date);
                 }
             };
-            addPage(QStringLiteral("home"), QStringLiteral("读者首页"), ReaderEvents::createHome(database, session,
-                openRecord,
-                [navigate]
-                {
-                    navigate(QStringLiteral("shelf"));
-                },
-                [navigate]
-                {
-                    navigate(QStringLiteral("calendar"));
-                },
-                [navigate, assistant]
-                {
-                    navigate(QStringLiteral("assistant"));
-                    ReaderAssistant::showThemes(assistant);
-                }));
-            addPage(QStringLiteral("discovery"), QStringLiteral("图书发现"), discovery);
-            addPage(QStringLiteral("ranking"), QStringLiteral("借阅榜单"), createReaderRanking(database,
-                [openBookFrom](qint64 id) { openBookFrom(QStringLiteral("ranking"), id); }));
-            addPage(QStringLiteral("assistant"), QStringLiteral("AI 馆长"), assistant);
-            addPage(QStringLiteral("shelf"), QStringLiteral("我的书架"), ReaderUi::createBookshelfPage(database, session,
-                [openBookFrom](qint64 id)
-                {
-                    openBookFrom(QStringLiteral("shelf"), id);
-                }, openDiscovery));
-            addPage(QStringLiteral("calendar"), QStringLiteral("借阅日历"),
-                ReaderEvents::createCalendar(database, session, openRecord));
-            connect(navigation, &QListWidget::itemClicked, discovery, [discovery](QListWidgetItem *item)
+            auto *home = ReaderEvents::createHome(database, session, openRecord,
+                [openBookFrom](qint64 id) { openBookFrom(QStringLiteral("home"), id); });
+            const auto updateIdentity = [home, signedIn, accountButton, session](const Accounts::ReaderIdentity &identity)
             {
-                if (item->data(Qt::UserRole).toString() == QStringLiteral("discovery"))
+                const QString name = identity.nickname.isEmpty() ? session.displayName : identity.nickname;
+                signedIn->setText(signedIn->fontMetrics().elidedText(name, Qt::ElideRight, 108));
+                signedIn->setToolTip(name);
+                accountButton->setIcon(QIcon(Accounts::readerAvatarPixmap(identity, 38)));
+                accountButton->setToolTip(name);
+                ReaderEvents::setHomeDisplayName(home, name);
+            };
+            Accounts::ReaderIdentity identity;
+            Accounts::readReaderIdentity(database, session, identity);
+            updateIdentity(identity);
+
+            const auto backToProfile = [showReaderRoute] { showReaderRoute(QStringLiteral("profile")); };
+            const auto openDiagnostics = [diagnostic, updateConnection]
+            {
+                updateConnection();
+                diagnostic->open();
+            };
+            auto *profile = Accounts::createReaderProfile(database, session,
+                [showReaderRoute] { showReaderRoute(QStringLiteral("calendar")); },
+                [showReaderRoute] { showReaderRoute(QStringLiteral("loans")); },
+                [showReaderRoute] { showReaderRoute(QStringLiteral("reservations")); },
+                openDiagnostics, updateIdentity);
+
+            const auto addPrimary = [navigation, pages, routes](const QString &id, const QString &name, QWidget *page)
+            {
+                auto *item = new QListWidgetItem(name, navigation);
+                item->setData(Qt::UserRole, id);
+                item->setSizeHint(QSize(150, id == QStringLiteral("profile") ? 75 : 68));
+                pages->addWidget(page);
+                routes->pages.insert(id, page);
+            };
+            addPrimary(QStringLiteral("home"), QStringLiteral("读者首页"), home);
+            addPrimary(QStringLiteral("discovery"), QStringLiteral("图书发现"), routes->discovery);
+            addPrimary(QStringLiteral("shelf"), QStringLiteral("我的书架"), ReaderUi::createBookshelfPage(database, session,
+                [openBookFrom](qint64 id) { openBookFrom(QStringLiteral("shelf"), id); }, openDiscovery));
+            addPrimary(QStringLiteral("profile"), QStringLiteral("个人信息"), profile);
+
+            const auto addSecondary = [pages, routes](const QString &id, QWidget *page)
+            {
+                pages->addWidget(page);
+                routes->pages.insert(id, page);
+            };
+            addSecondary(QStringLiteral("calendar"), readerSecondaryPage(QStringLiteral("借阅日历"),
+                ReaderEvents::createCalendar(database, session, openRecord), backToProfile));
+            addSecondary(QStringLiteral("loans"), readerSecondaryPage(QStringLiteral("我的借阅"),
+                recordPage(QStringLiteral("我的借阅"), loans), backToProfile));
+            addSecondary(QStringLiteral("reservations"), readerSecondaryPage(QStringLiteral("我的预约"),
+                recordPage(QStringLiteral("我的预约"), reservations), backToProfile));
+            addSecondary(QStringLiteral("assistant"), assistantShell);
+            for (const auto &id : {QStringLiteral("search"), QStringLiteral("detail"), QStringLiteral("assistantDetail")})
+            {
+                routes->pages.insert(id, routes->discovery);
+            }
+
+            const auto openPrimary = [openDiscovery, showReaderRoute](QListWidgetItem *entry)
+            {
+                if (!entry)
                 {
-                    showDiscoveryHome(discovery);
+                    return;
+                }
+                const auto id = entry->data(Qt::UserRole).toString();
+                if (id == QStringLiteral("discovery"))
+                {
+                    openDiscovery();
+                }
+                else
+                {
+                    showReaderRoute(id);
+                }
+            };
+            connect(navigation, &QListWidget::currentItemChanged, workspace, openPrimary);
+            connect(navigation, &QListWidget::itemClicked, workspace, [routes, openPrimary](QListWidgetItem *entry)
+            {
+                if (routes->active != entry->data(Qt::UserRole).toString())
+                {
+                    openPrimary(entry);
                 }
             });
-            addPage(QStringLiteral("loans"), QStringLiteral("我的借阅"),
-                recordPage(QStringLiteral("我的借阅"), loans));
-            addPage(QStringLiteral("reservations"), QStringLiteral("我的预约"),
-                recordPage(QStringLiteral("我的预约"), reservations));
-            addPage(QStringLiteral("profile"), QStringLiteral("个人资料"), recordPage(QStringLiteral("个人资料"),
-                Accounts::createReaderProfilePage(database, session)));
+            connect(navigation, &QListWidget::itemActivated, workspace, [openPrimary](QListWidgetItem *entry)
+            {
+                openPrimary(entry);
+            });
+            connect(accountButton, &QPushButton::clicked, workspace, backToProfile);
+            connect(assistantButton, &QPushButton::clicked, workspace,
+                [openAssistant] { openAssistant({}); });
+            const auto submit = [routes, searchInput, openSearch, openAssistant]
+            {
+                const QString query = searchInput->text().trimmed();
+                if (query.isEmpty())
+                {
+                    searchInput->setFocus();
+                    return;
+                }
+                if (routes->lastQuery == query && routes->lastSearch.isValid() && routes->lastSearch.elapsed() < 400
+                    && (routes->active == QStringLiteral("search") || routes->active == QStringLiteral("assistant")))
+                {
+                    return;
+                }
+                routes->lastQuery = query;
+                routes->lastSearch.restart();
+                static const QRegularExpression question(QStringLiteral(
+                    "推荐|适合|如何|怎么|哪些|有没有|帮我|我想|[？?]|^\\s*(recommend|suggest|what|how)\\b"),
+                    QRegularExpression::CaseInsensitiveOption);
+                if (question.match(query).hasMatch())
+                {
+                    openAssistant(query);
+                }
+                else
+                {
+                    openSearch(query);
+                }
+            };
+            connect(searchInput, &QLineEdit::returnPressed, workspace, submit);
+            connect(searchButton, &QPushButton::clicked, workspace, submit);
         }
 
         connect(logout, &QPushButton::clicked, workspace, [this]
         {
             QTimer::singleShot(0, this, [this] { showLogin(); });
         });
-        connect(navigation, &QListWidget::currentRowChanged, workspace,
-            [this, session, navigation, pages, title](int index)
-            {
-                if (index < 0)
+        if (isAdmin)
+        {
+            connect(navigation, &QListWidget::currentRowChanged, workspace,
+                [this, session, navigation, pages, title](int index)
                 {
-                    return;
-                }
-                const QString error = Accounts::validateSession(QSqlDatabase::database(), session);
-                if (!error.isEmpty())
-                {
-                    QTimer::singleShot(0, this, [this, error] { showLogin(error); });
-                    return;
-                }
-                const auto *entry = navigation->item(index);
-                title->setText(entry->text());
-                pages->setCurrentIndex(index);
-                if (auto *tabs = pages->currentWidget()->findChild<QTabWidget *>(QStringLiteral("circulationTabs")))
-                {
-                    refreshCirculation(tabs->currentWidget());
-                }
-                else if (entry->data(Qt::UserRole).toString() == QStringLiteral("catalog"))
-                {
-                    if (auto *refresh = pages->currentWidget()->findChild<QPushButton *>(QStringLiteral("refreshBooks")))
+                    if (index < 0)
                     {
-                        refresh->click();
+                        return;
                     }
-                }
-                else if (entry->data(Qt::UserRole).toString() != QStringLiteral("discovery"))
-                {
-                    refreshCirculation(pages->currentWidget());
-                }
-            });
+                    const QString error = Accounts::validateSession(QSqlDatabase::database(), session);
+                    if (!error.isEmpty())
+                    {
+                        QTimer::singleShot(0, this, [this, error] { showLogin(error); });
+                        return;
+                    }
+                    const auto *entry = navigation->item(index);
+                    title->setText(entry->text());
+                    pages->setCurrentIndex(index);
+                    if (auto *tabs = pages->currentWidget()->findChild<QTabWidget *>(QStringLiteral("circulationTabs")))
+                    {
+                        refreshCirculation(tabs->currentWidget());
+                    }
+                    else if (entry->data(Qt::UserRole).toString() == QStringLiteral("catalog"))
+                    {
+                        if (auto *refresh = pages->currentWidget()->findChild<QPushButton *>(QStringLiteral("refreshBooks")))
+                        {
+                            refresh->click();
+                        }
+                    }
+                    else if (entry->data(Qt::UserRole).toString() != QStringLiteral("discovery"))
+                    {
+                        refreshCirculation(pages->currentWidget());
+                    }
+                });
+        }
         replaceScreen(workspace);
         updateWorkspaceGeometry();
         navigation->setCurrentRow(0);

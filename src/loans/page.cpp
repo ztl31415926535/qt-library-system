@@ -3,6 +3,7 @@
 #include "../accounts/authentication.h"
 #include "circulation.h"
 #include "page.h"
+#include "../reader/record_cover.h"
 #include "../services/reader_events.h"
 
 #include <QAbstractItemView>
@@ -160,6 +161,14 @@ public:
         {
             table->hideColumn(ReaderColumn);
             table->hideColumn(CardColumn);
+            table->setIconSize(QSize(ReaderUi::recordCoverWidth, ReaderUi::recordCoverHeight));
+            table->verticalHeader()->setDefaultSectionSize(58);
+            model->setHeaderData(BorrowedColumn, Qt::Horizontal, QStringLiteral("借出时间"));
+            model->setHeaderData(ReturnedColumn, Qt::Horizontal, QStringLiteral("归还时间"));
+            for (const int column : {BorrowedColumn, ReturnedColumn})
+            {
+                model->setHeaderData(column, Qt::Horizontal, QStringLiteral("北京时间"), Qt::ToolTipRole);
+            }
         }
         layout->addWidget(table, 1);
 
@@ -322,7 +331,9 @@ private:
                 state->setForeground(QColor("#805316"));
             }
             const QString dueDate = loan.dueDate.isValid() ? loan.dueDate.toString(Qt::ISODate) : QStringLiteral("—");
-            model->appendRow({id, new QStandardItem(loan.title), new QStandardItem(loan.readerName),
+            auto *title = session.role == Accounts::Role::Reader
+                ? ReaderUi::recordTitle(loan.title, coverPaths.value(loan.id)) : new QStandardItem(loan.title);
+            model->appendRow({id, title, new QStandardItem(loan.readerName),
                 new QStandardItem(loan.cardNumber), new QStandardItem(displayTime(loan.borrowedAt)),
                 new QStandardItem(dueDate), new QStandardItem(displayTime(loan.returnedAt)),
                 new QStandardItem(QString::number(loan.renewCount)), state});
@@ -357,6 +368,10 @@ private:
         if (loadError.isEmpty())
         {
             records = std::move(refreshed);
+            if (session.role == Accounts::Role::Reader && session.readerId && !records.isEmpty())
+            {
+                coverPaths = ReaderUi::readRecordCoverPaths(database, *session.readerId, ReaderUi::RecordSource::Loans);
+            }
         }
         render();
     }
@@ -398,6 +413,7 @@ private:
     QSqlDatabase database;
     Accounts::Session session;
     QVector<Circulation::LoanRecord> records;
+    QHash<qint64, QString> coverPaths;
     QString loadError;
     QLineEdit *keyword = nullptr;
     QTableView *table = nullptr;

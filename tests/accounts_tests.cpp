@@ -1,5 +1,6 @@
 #include "accounts/authentication.h"
 #include "accounts/readers.h"
+#include "accounts/reader_identity.h"
 #include "database.h"
 
 #include <QSqlDatabase>
@@ -242,6 +243,117 @@ private slots:
         QVERIFY(query.exec(QStringLiteral("SELECT COUNT(*) FROM readers WHERE card_no = '0001'")));
         QVERIFY(query.next());
         QCOMPARE(query.value(0).toInt(), 1);
+    }
+
+    void readerIdentityIsValidatedAndPersistsAcrossReopen()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        database.close();
+        database.setDatabaseName(directory.filePath(QStringLiteral("profiles.db")));
+        QVERIFY(database.open());
+        QVERIFY(initializeLocalSchema(database).isEmpty());
+
+        const auto login = Accounts::login(database, QStringLiteral("123456"), QStringLiteral("123456"));
+        QVERIFY(login.session.has_value());
+        const auto admin = Accounts::login(database, QStringLiteral("admin"), QStringLiteral("admin"));
+        QVERIFY(admin.session.has_value());
+        QVERIFY(Accounts::createReader(database, *admin.session,
+            {QStringLiteral("reader_other"), QStringLiteral("password123"), QStringLiteral("R682410"),
+             QStringLiteral("另一名读者"), {}}).isEmpty());
+        const auto other = Accounts::login(database, QStringLiteral("reader_other"), QStringLiteral("password123"));
+        QVERIFY(other.session.has_value());
+
+        const auto session = *login.session;
+        {
+            QSqlQuery query(database);
+            QVERIFY(query.exec(QStringLiteral(
+                "INSERT INTO books(id,title,author,total_copies,available_copies) VALUES(261,'留存旧书','旧作者',1,1)")));
+            QVERIFY(query.prepare(QStringLiteral(
+                "INSERT INTO loans(reader_id,book_id,borrowed_at,due_at,returned_at) "
+                "VALUES(?,261,'2026-05-01T08:00:00','2026-05-15','2026-05-04T06:00:00')")));
+            query.addBindValue(*session.readerId);
+            QVERIFY(query.exec());
+            QVERIFY(query.exec(QStringLiteral("DROP TABLE reader_identities")));
+        }
+        QVERIFY(initializeLocalSchema(database).isEmpty());
+        QVERIFY(initializeLocalSchema(database).isEmpty());
+
+        Accounts::ReaderIdentity identity;
+        QVERIFY(Accounts::readReaderIdentity(database, session, identity).isEmpty());
+        QCOMPARE(identity.nickname, session.displayName);
+        QVERIFY(identity.avatar.isNull());
+        QVERIFY(!Accounts::readReaderIdentity(database, *admin.session, identity).isEmpty());
+
+        QImage image(300, 256, QImage::Format_ARGB32);
+        image.fill(QColor(QStringLiteral("#416ba5")));
+        const QString imageFile = directory.filePath(QStringLiteral("portrait.png"));
+        QVERIFY(image.save(imageFile));
+        QImage avatar;
+        QVERIFY(Accounts::loadReaderAvatar(imageFile, avatar).isEmpty());
+        QCOMPARE(avatar.size(), QSize(256, 256));
+        const QString oversized = directory.filePath(QStringLiteral("oversized.png"));
+        QFile large(oversized);
+        QVERIFY(large.open(QIODevice::WriteOnly));
+        QVERIFY(large.resize(5 * 1024 * 1024 + 1));
+        large.close();
+        const QString corrupt = directory.filePath(QStringLiteral("corrupt.png"));
+        QFile invalid(corrupt);
+        QVERIFY(invalid.open(QIODevice::WriteOnly));
+        QCOMPARE(invalid.write("abc"), 3);
+        invalid.close();
+        QVERIFY(!Accounts::loadReaderAvatar(oversized, avatar).isEmpty());
+        QVERIFY(!Accounts::loadReaderAvatar(corrupt, avatar).isEmpty());
+        QCOMPARE(avatar.size(), QSize(256, 256));
+
+        const auto nickname = QStringLiteral("图书馆常客");
+        QVERIFY(Accounts::saveReaderIdentity(database, session, QStringLiteral("  ") + nickname, avatar, identity).isEmpty());
+        QCOMPARE(identity.nickname, nickname);
+        QCOMPARE(identity.avatar.pixelColor(128, 128), image.pixelColor(150, 128));
+        QVERIFY(!Accounts::saveReaderIdentity(database, session, QStringLiteral("  "), std::nullopt, identity).isEmpty());
+        QVERIFY(!Accounts::saveReaderIdentity(database, session, QString(25, QLatin1Char('a')), std::nullopt, identity).isEmpty());
+        auto forged = session;
+        forged.readerId = other.session->readerId;
+        QVERIFY(!Accounts::saveReaderIdentity(database, forged, nickname, avatar, identity).isEmpty());
+        {
+            QSqlQuery query(database);
+            QVERIFY(query.exec(QStringLiteral("PRAGMA query_only=ON")));
+            QVERIFY(!Accounts::saveReaderIdentity(database, session, QStringLiteral("未保存的昵称"), avatar, identity).isEmpty());
+            QVERIFY(query.exec(QStringLiteral("PRAGMA query_only=OFF")));
+        }
+        QVERIFY(QFile::remove(imageFile));
+        database.close();
+        QVERIFY(database.open());
+        QVERIFY(initializeLocalSchema(database).isEmpty());
+        const auto again = Accounts::login(database, QStringLiteral("123456"), QStringLiteral("123456"));
+        QVERIFY(again.session.has_value());
+        QCOMPARE(again.session->userId, session.userId);
+        QCOMPARE(again.session->readerId, session.readerId);
+        QCOMPARE(again.session->displayName, session.displayName);
+        QVERIFY(Accounts::readReaderIdentity(database, *again.session, identity).isEmpty());
+        QCOMPARE(identity.nickname, nickname);
+        QCOMPARE(identity.avatar.pixelColor(128, 128), image.pixelColor(150, 128));
+
+        const QString renamed = QStringLiteral("新昵称");
+        QVERIFY(Accounts::saveReaderIdentity(database, *again.session, renamed, std::nullopt, identity).isEmpty());
+        QVERIFY(Accounts::readReaderIdentity(database, *again.session, identity).isEmpty());
+        QCOMPARE(identity.nickname, renamed);
+        QVERIFY(!identity.avatar.isNull());
+        QVERIFY(Accounts::readReaderIdentity(database, *other.session, identity).isEmpty());
+        QCOMPARE(identity.nickname, other.session->displayName);
+        QVERIFY(identity.avatar.isNull());
+        QVERIFY(Accounts::saveReaderIdentity(database, *again.session, nickname, QImage{}, identity).isEmpty());
+        QVERIFY(Accounts::readReaderIdentity(database, *again.session, identity).isEmpty());
+        QCOMPARE(identity.nickname, nickname);
+        QVERIFY(identity.avatar.isNull());
+
+        QSqlQuery query(database);
+        QVERIFY(query.exec(QStringLiteral("SELECT reader_id,book_id FROM loans")));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toLongLong(), *session.readerId);
+        QCOMPARE(query.value(1).toLongLong(), 261);
+        QVERIFY(!query.next());
+        database.close();
     }
 
     void legacySchemaIsMigrated()

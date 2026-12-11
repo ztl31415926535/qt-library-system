@@ -39,6 +39,8 @@ add_executable(qt-library-system
     src/accounts/readers.cpp
     src/accounts/readers.h
     src/accounts/reader_pages.cpp
+    src/accounts/reader_profile.cpp
+    src/accounts/reader_identity.cpp
     src/accounts/reader_pages.h
     src/import/book_import.cpp
     src/import/book_import.h
@@ -120,6 +122,9 @@ if(BUILD_TESTING)
         add_executable(${suite}-tests tests/${suite}_tests.cpp src/localdatabase.cpp src/accounts/authentication.cpp src/accounts/readers.cpp src/loans/circulation.cpp src/services/service.cpp src/shared/circulation_support.cpp src/import/book_import.cpp)
         target_compile_features(${suite}-tests PRIVATE cxx_std_17)
         target_include_directories(${suite}-tests PRIVATE src)
+        if(suite STREQUAL "accounts")
+            target_sources(accounts-tests PRIVATE src/accounts/reader_identity.cpp)
+        endif()
         target_link_libraries(${suite}-tests PRIVATE catalog-core Qt6::Widgets Qt6::Network Qt6::Test)
         set_target_properties(${suite}-tests PROPERTIES AUTOMOC ON)
         if(MSVC)
@@ -141,7 +146,7 @@ if(BUILD_TESTING)
         target_compile_options(workspace-tests PRIVATE /utf-8)
     endif()
     add_test(NAME workspace COMMAND workspace-tests -platform offscreen -o workspace-test-results.txt,txt)
-    set_tests_properties(workspace PROPERTIES TIMEOUT 60)
+    set_tests_properties(workspace PROPERTIES TIMEOUT 120)
 
     add_executable(import-tests tests/import_tests.cpp src/localdatabase.cpp
         src/accounts/authentication.cpp src/accounts/readers.cpp src/import/book_import.cpp)

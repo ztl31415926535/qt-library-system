@@ -4,6 +4,7 @@
 #include "../loans/circulation.h"
 #include "../ui_visuals.h"
 #include "../pages.h"
+#include "../reader/record_cover.h"
 
 #include <QAbstractButton>
 #include <QComboBox>
@@ -141,12 +142,15 @@ public:
         table->setAccessibleName(QStringLiteral("我的预约记录"));
         model = configureTable(table,
             {QStringLiteral("预约编号"), QStringLiteral("图书"), QStringLiteral("状态"),
-             QStringLiteral("预约时间（北京时间）"), QStringLiteral("取书截止（北京时间）")}, 1);
+             QStringLiteral("预约时间"), QStringLiteral("取书截止")}, 1);
+        table->setIconSize(QSize(ReaderUi::recordCoverWidth, ReaderUi::recordCoverHeight));
+        table->verticalHeader()->setDefaultSectionSize(58);
         auto *header = table->horizontalHeader();
         for (const int column : {3, 4})
         {
             header->setSectionResizeMode(column, QHeaderView::Interactive);
-            header->resizeSection(column, 163);
+            header->resizeSection(column, 149);
+            model->setHeaderData(column, Qt::Horizontal, QStringLiteral("北京时间"), Qt::ToolTipRole);
         }
         layout->addWidget(table, 1);
 
@@ -248,6 +252,10 @@ private:
         if (loadError.isEmpty())
         {
             reservations = std::move(refreshed);
+            if (session.readerId && !reservations.isEmpty())
+            {
+                coverPaths = ReaderUi::readRecordCoverPaths(db, *session.readerId, ReaderUi::RecordSource::Reservations);
+            }
         }
         render(id);
         if (!message.isEmpty() && loadError.isEmpty())
@@ -290,7 +298,7 @@ private:
             {
                 state->setForeground(QColor("#9C3944"));
             }
-            model->appendRow({number, new QStandardItem(reservation.title), state,
+            model->appendRow({number, ReaderUi::recordTitle(reservation.title, coverPaths.value(reservation.id)), state,
                               new QStandardItem(chinaTime(reservation.requestedAt)),
                               new QStandardItem(chinaTime(reservation.expiresAt))});
         }
@@ -364,6 +372,7 @@ private:
     QSqlDatabase db;
     Accounts::Session session;
     QVector<Circulation::ReservationRecord> reservations;
+    QHash<qint64, QString> coverPaths;
     QTableView *table;
     QStandardItemModel *model;
     QLabel *status;

@@ -62,22 +62,29 @@ public:
         header->addWidget(retry);
         layout->addLayout(header);
 
+        auto *collection = new QFrame;
+        collection->setProperty("readerCollectionSurface", true);
+        auto *collectionLayout = new QVBoxLayout(collection);
+        collectionLayout->setContentsMargins(20, 18, 20, 20);
+        collectionLayout->setSpacing(10);
+        collection->setMinimumHeight(250);
+        layout->addWidget(collection, 1);
         summary = shelfLabel({}, "secondary");
         summary->setObjectName(QStringLiteral("shelfSummary"));
-        layout->addWidget(summary);
+        collectionLayout->addWidget(summary);
         notice = new QLabel;
         notice->setWordWrap(true);
         notice->setTextFormat(Qt::PlainText);
         notice->setObjectName(QStringLiteral("shelfNotice"));
-        layout->addWidget(notice);
+        collectionLayout->addWidget(notice);
         explore = shelfButton(QStringLiteral("去发现图书"), QStringLiteral("exploreFromBookshelf"));
-        layout->addWidget(explore, 0, Qt::AlignLeft);
+        collectionLayout->addWidget(explore, 0, Qt::AlignLeft);
 
         grid = new QGridLayout;
         grid->setHorizontalSpacing(14);
         grid->setVerticalSpacing(18);
-        layout->addLayout(grid);
-        layout->addStretch(1);
+        collectionLayout->addLayout(grid);
+        collectionLayout->addStretch(1);
         setWidget(body);
 
         connect(retry, &QPushButton::clicked, this,
@@ -144,9 +151,8 @@ private:
         {
             return;
         }
-        const auto margins = widget()->layout()->contentsMargins();
-        const int usable = viewport()->width() - margins.left() - margins.right()
-            - style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+        const auto margins = widget()->layout()->contentsMargins() + grid->parentWidget()->layout()->contentsMargins();
+        const int usable = viewport()->width() - margins.left() - margins.right();
         const int gap = grid->horizontalSpacing();
         const int maximum = static_cast<int>(qMin(qsizetype(6), cards.size()));
         const int nextColumns = qBound(1, (usable + gap) / (158 + gap), maximum);

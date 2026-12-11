@@ -11,7 +11,7 @@ namespace ReaderEvents
 using OpenRecord = std::function<void(const Event &)>;
 
 QWidget *createHome(QSqlDatabase database, const Accounts::Session &session, const OpenRecord &openRecord,
-                    const std::function<void()> &openShelf, const std::function<void()> &openCalendar,
-                    const std::function<void()> &openThemes);
+                    const std::function<void(qint64)> &openBook);
+void setHomeDisplayName(QWidget *home, const QString &displayName);
 QWidget *createCalendar(QSqlDatabase database, const Accounts::Session &session, const OpenRecord &openRecord);
 }

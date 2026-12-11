@@ -13,6 +13,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStackedWidget>
+#include <QTextLayout>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -35,6 +36,49 @@ struct Turn
     QString response;
     QVector<Suggestion> suggestions;
     bool failed = false;
+};
+
+class QuestionBubble final : public QWidget
+{
+public:
+    explicit QuestionBubble(const QString &message)
+    {
+        setObjectName(QStringLiteral("assistantQuestion"));
+        setAccessibleName(message);
+        QFont type = font();
+        type.setPixelSize(15);
+        text.setText(message);
+        text.setFont(type);
+        QTextOption option;
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        text.setTextOption(option);
+        const int width = qBound(148, QFontMetrics(type).horizontalAdvance(message) + 32, 430);
+        qreal height = 0;
+        text.beginLayout();
+        for (QTextLine line = text.createLine(); line.isValid(); line = text.createLine())
+        {
+            line.setLineWidth(width - 30);
+            line.setPosition(QPointF(0, height));
+            height += line.height();
+        }
+        text.endLayout();
+        setFixedSize(width, qRound(height + 0.5) + 24);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(QStringLiteral("#E8EFF9")));
+        painter.drawRoundedRect(QRectF(rect()), 10, 10);
+        painter.setPen(QColor(QStringLiteral("#284E87")));
+        text.draw(&painter, QPointF(15, 12));
+    }
+
+private:
+    QTextLayout text;
 };
 
 QLabel *textLabel(const QString &text, bool muted = false)
@@ -337,27 +381,29 @@ class AssistantPage final : public QWidget
 {
 public:
     AssistantPage(QSqlDatabase database, std::function<void(qint64)> openBookDetail,
-                  std::function<QString()> synchronizeStock, QWidget *parent)
+                  std::function<void(const QString &)> openCatalogSearch, QWidget *parent)
         : QWidget(parent), library(database), openBookDetail(std::move(openBookDetail))
     {
         setObjectName(QStringLiteral("readerAssistant"));
         sessions.append(QVector<Turn>{});
 
         auto *page = new QVBoxLayout(this);
-        page->setContentsMargins(28, 24, 28, 24);
+        page->setContentsMargins(6, 6, 6, 8);
         page->setSpacing(16);
         auto *header = new QHBoxLayout;
         auto *title = textLabel(QStringLiteral("AI 馆长"));
         title->setObjectName(QStringLiteral("pageTitle"));
         header->addWidget(title);
         header->addStretch(1);
-        themeToggle = new ReaderUi::Button(QStringLiteral("主题书单"));
-        themeToggle->setObjectName(QStringLiteral("assistantThemeToggle"));
-        connect(themeToggle, &QPushButton::clicked, this, [this]
+        auto *localSearch = new ReaderUi::Button(QStringLiteral("馆藏搜索"));
+        localSearch->setObjectName(QStringLiteral("assistantLocalSearch"));
+        connect(localSearch, &QPushButton::clicked, this, [this, openCatalogSearch]
         {
-            setThemesVisible(!showingThemes);
+            const auto &turns = sessions[currentSession];
+            openCatalogSearch(!input->text().trimmed().isEmpty() || turns.isEmpty()
+                ? input->text().trimmed() : turns.last().query);
         });
-        header->addWidget(themeToggle);
+        header->addWidget(localSearch);
         history = new QPushButton(QStringLiteral("历史会话"));
         history->setObjectName(QStringLiteral("assistantHistory"));
         historyMenu = new QMenu(history);
@@ -394,8 +440,6 @@ public:
         transcript->setSpacing(14);
         scroll->setWidget(messages);
         views->addWidget(scroll);
-        themes = new ThemePage(database, this->openBookDetail, std::move(synchronizeStock));
-        views->addWidget(themes);
         contentLayout->addWidget(views, 1);
 
         composer = new QWidget;
@@ -445,23 +489,12 @@ public:
         updateControls();
     }
 
-    void setThemesVisible(bool visible)
+    void submitQuestion(const QString &question)
     {
-        if (visible == showingThemes)
+        if (!pending && !question.trimmed().isEmpty())
         {
-            return;
-        }
-        showingThemes = visible;
-        history->setVisible(!visible);
-        composer->setVisible(!visible);
-        themeToggle->setText(visible ? QStringLiteral("返回对话") : QStringLiteral("主题书单"));
-        if (visible)
-        {
-            views->setCurrentWidget(themes);
-        }
-        else
-        {
-            renderTranscript();
+            input->setText(question);
+            submit();
         }
     }
 
@@ -584,10 +617,6 @@ private:
 
     void renderTranscript()
     {
-        if (showingThemes)
-        {
-            return;
-        }
         stockLabels.clear();
         while (auto *item = transcript->takeAt(0))
         {
@@ -606,15 +635,7 @@ private:
         QPointer<QWidget> latestQuestion;
         for (const auto &turn : turns)
         {
-            auto *bubble = new QFrame;
-            bubble->setObjectName(QStringLiteral("assistantQuestion"));
-            bubble->setMaximumWidth(584);
-            bubble->setStyleSheet(QStringLiteral(
-                "QFrame#assistantQuestion { background: #EAF1FB; border-radius: 8px; } "
-                "QFrame#assistantQuestion QLabel { color: #284E87; }"));
-            auto *questionLayout = new QVBoxLayout(bubble);
-            questionLayout->setContentsMargins(14, 10, 14, 10);
-            questionLayout->addWidget(textLabel(turn.query));
+            auto *bubble = new QuestionBubble(turn.query);
             latestQuestion = bubble;
             transcript->addWidget(bubble, 0, Qt::AlignRight);
             auto *answer = textLabel(turn.response);
@@ -750,7 +771,7 @@ private:
         if (books.isEmpty())
         {
             finish(intent ? QStringLiteral("暂无匹配的馆藏。可以换一个主题、书名或作者再试。")
-                          : QStringLiteral("基础馆藏检索未找到匹配。可以换一个主题、书名或作者再试。"));
+                          : QStringLiteral("AI 服务暂不可用，馆藏检索也未找到匹配。可点击「馆藏搜索」更换关键词。"));
             return;
         }
         if (!intent)
@@ -768,7 +789,7 @@ private:
     void showSuggestions(const QString &query, const ReaderCatalog::SearchIntent &criteria,
                          const QVector<ReaderCatalog::Book> &books, const ThemesByBook &themes, bool fallback)
     {
-        const auto response = fallback ? QStringLiteral("当前使用基础馆藏检索，找到 %1 本相关图书。")
+        const auto response = fallback ? QStringLiteral("AI 服务暂不可用。已通过馆藏检索找到 %1 本相关图书。")
                                        : QStringLiteral("从馆藏中找到 %1 本相关图书。");
         QVector<Suggestion> suggestions;
         for (const auto &book : books)
@@ -790,7 +811,7 @@ private:
         pending = false;
         updateControls();
         renderTranscript();
-        if (isVisible() && !showingThemes)
+        if (isVisible())
         {
             input->setFocus(Qt::OtherFocusReason);
         }
@@ -801,9 +822,7 @@ private:
     Model model;
     QStackedWidget *views = nullptr;
     QWidget *welcome = nullptr;
-    ThemePage *themes = nullptr;
     QWidget *composer = nullptr;
-    QPushButton *themeToggle = nullptr;
     QScrollArea *scroll = nullptr;
     QWidget *messages = nullptr;
     QVBoxLayout *transcript = nullptr;
@@ -815,21 +834,23 @@ private:
     QVector<QPair<qint64, QLabel *>> stockLabels;
     qsizetype currentSession = 0;
     bool pending = false;
-    bool showingThemes = false;
 };
 }
 
 QWidget *createPage(QSqlDatabase database, std::function<void(qint64)> openBookDetail,
-                    std::function<QString()> synchronizeStock, QWidget *parent)
+                    std::function<void(const QString &)> openCatalogSearch, QWidget *parent)
 {
-    return new AssistantPage(database, std::move(openBookDetail), std::move(synchronizeStock), parent);
+    return new AssistantPage(database, std::move(openBookDetail), std::move(openCatalogSearch), parent);
 }
 
-void showThemes(QWidget *assistantPage)
+QWidget *createThemesPage(QSqlDatabase database, const std::function<void(qint64)> &openBookDetail,
+                          std::function<QString()> synchronizeStock)
 {
-    if (auto *assistant = dynamic_cast<AssistantPage *>(assistantPage))
-    {
-        assistant->setThemesVisible(true);
-    }
+    return new ThemePage(database, openBookDetail, std::move(synchronizeStock));
+}
+
+void submitQuestion(QWidget *assistantPage, const QString &question)
+{
+    static_cast<AssistantPage *>(assistantPage)->submitQuestion(question);
 }
 }

@@ -125,7 +125,9 @@ void BookCover::paintEvent(QPaintEvent *)
 QPushButton *bookCard(const ReaderCatalog::Book &book, CardLayout mode, int rank)
 {
     auto *card = new Button;
-    card->setProperty("readerCard", mode == CardLayout::Cover ? "cover" : "row");
+    const bool ranked = mode == CardLayout::Ranking;
+    const bool portrait = mode != CardLayout::Compact;
+    card->setProperty("readerCard", ranked ? "ranked" : portrait ? "cover" : "row");
     card->setCursor(Qt::PointingHandCursor);
     card->setObjectName(
         (mode == CardLayout::Ranking ? QStringLiteral("rankingBook_%1") : QStringLiteral("discoveryBook_%1")).arg(book.id));
@@ -136,7 +138,7 @@ QPushButton *bookCard(const ReaderCatalog::Book &book, CardLayout mode, int rank
             QStringLiteral("第 %1 名，%2，借阅 %3 次").arg(rank).arg(card->accessibleName()).arg(book.borrowCount));
     }
 
-    auto *cover = new BookCover(mode == CardLayout::Cover ? 146 : 60, card);
+    auto *cover = new BookCover(portrait ? 146 : 60, card);
     cover->setBook(book);
     card->setToolTip(
         QStringLiteral("<qt>%1 · %2<br>%3</qt>")
@@ -148,46 +150,43 @@ QPushButton *bookCard(const ReaderCatalog::Book &book, CardLayout mode, int rank
     text->addWidget(title);
     text->addWidget(author);
 
-    if (mode == CardLayout::Cover)
+    if (portrait)
     {
         card->setMinimumWidth(158);
         card->setMaximumWidth(232);
         auto *layout = new QVBoxLayout(card);
         layout->setContentsMargins(6, 6, 6, 8);
         layout->setSpacing(8);
+        if (mode == CardLayout::Ranking)
+        {
+            auto *position = new QLabel(QStringLiteral("第 %1 名").arg(rank), card);
+            position->setProperty("readerText", "rankBadge");
+            position->setAttribute(Qt::WA_TransparentForMouseEvents);
+            layout->addWidget(position, 0, Qt::AlignLeft);
+        }
         layout->addWidget(cover, 0, Qt::AlignLeft);
         layout->addLayout(text);
-        card->setFixedHeight(294);
+        if (mode == CardLayout::Ranking)
+        {
+            auto *count = new Caption(QStringLiteral("%1 次借阅").arg(book.borrowCount), "secondary", card);
+            layout->addWidget(count);
+        }
+        layout->addStretch();
+        card->setFixedHeight(ranked ? 372 : 294);
         return card;
     }
 
-    card->setMinimumWidth(mode == CardLayout::Ranking ? 280 : 142);
+    card->setMinimumWidth(142);
     card->setFixedHeight(108);
     auto *row = new QHBoxLayout(card);
     row->setContentsMargins(8, 8, 8, 8);
     row->setSpacing(14);
-    if (mode == CardLayout::Ranking)
-    {
-        auto *place = new QLabel(QStringLiteral("%1").arg(rank, 2, 10, QLatin1Char('0')), card);
-        place->setProperty("readerText", "rank");
-        place->setAlignment(Qt::AlignCenter);
-        place->setFixedWidth(40);
-        place->setAttribute(Qt::WA_TransparentForMouseEvents);
-        row->addWidget(place);
-    }
     row->addWidget(cover);
     auto *centered = new QVBoxLayout;
     centered->addStretch();
     centered->addLayout(text);
     centered->addStretch();
     row->addLayout(centered, 1);
-    if (mode == CardLayout::Ranking)
-    {
-        auto *count = new QLabel(QStringLiteral("%1 次借阅").arg(book.borrowCount), card);
-        count->setProperty("readerText", "secondary");
-        count->setAttribute(Qt::WA_TransparentForMouseEvents);
-        row->addWidget(count);
-    }
     return card;
 }
 }

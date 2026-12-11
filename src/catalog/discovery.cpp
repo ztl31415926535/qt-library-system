@@ -2,18 +2,15 @@
 
 #include "../reader/book_card.h"
 #include "../reader/book_detail.h"
-#include "../reader/reader_model.h"
+#include "../reader/assistant.h"
 
 #include <QApplication>
 #include <QComboBox>
 #include <QCheckBox>
-#include <QSet>
 #include <QFrame>
 #include <QHBoxLayout>
-#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
-#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
@@ -21,6 +18,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QTabBar>
 #include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -52,19 +50,6 @@ QPushButton *pageButton(const QString &text, const char *name, const char *role 
     button->setProperty(role, true);
     button->setCursor(Qt::PointingHandCursor);
     return button;
-}
-
-QIcon searchIcon()
-{
-    QPixmap icon(40, 40);
-    icon.setDevicePixelRatio(2);
-    icon.fill(Qt::transparent);
-    QPainter painter(&icon);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(QColor("#5776A4"), 1.5, Qt::SolidLine, Qt::RoundCap));
-    painter.drawEllipse(QRectF(3, 3, 10, 10));
-    painter.drawLine(QPointF(12, 12), QPointF(16, 16));
-    return QIcon(icon);
 }
 
 class Pane final : public QScrollArea
@@ -108,7 +93,7 @@ public:
         buttons.clear();
         for (const auto &book : books)
         {
-            auto *card = ReaderUi::bookCard(book, mode);
+            auto *card = ReaderUi::bookCard(book, mode, static_cast<int>(buttons.size()) + 1);
             card->setParent(this);
             buttons.append(card);
             connect(card, &QPushButton::clicked, this,
@@ -133,8 +118,8 @@ public:
 private:
     int columnCount() const
     {
-        const int step = mode == CardLayout::Cover ? 174 : 210;
-        const int availableColumns = mode == CardLayout::Cover ? 6 : 3;
+        const int step = mode == CardLayout::Compact ? 210 : 174;
+        const int availableColumns = mode == CardLayout::Ranking ? 5 : mode == CardLayout::Cover ? 6 : 3;
         const int maximum = qBound(1, static_cast<int>(buttons.size()), availableColumns);
         return qBound(1, (width() + layout->horizontalSpacing()) / step, maximum);
     }
@@ -146,9 +131,10 @@ private:
             delete item;
         }
         columns = columnCount();
-        for (int column = 0; column < 6; ++column)
+        const bool distribute = columns >= 4;
+        for (int column = 0; column <= 6; ++column)
         {
-            layout->setColumnStretch(column, column < columns ? 1 : 0);
+            layout->setColumnStretch(column, distribute ? (column < columns ? 1 : 0) : (column == columns ? 1 : 0));
         }
         for (int index = 0; index < buttons.size(); ++index)
         {
@@ -156,7 +142,7 @@ private:
             const bool visible = !singleRow || index < columns;
             if (visible)
             {
-                layout->addWidget(button, index / columns, index % columns);
+                layout->addWidget(button, index / columns, index % columns, Qt::AlignLeft | Qt::AlignTop);
             }
             button->setVisible(visible);
         }
@@ -189,18 +175,6 @@ QLabel *messageLabel(const char *name)
     return label;
 }
 
-QPushButton *sectionHeader(QVBoxLayout *layout, const QString &title, const QString &link, const char *name)
-{
-    auto *row = new QHBoxLayout;
-    row->setSpacing(12);
-    row->addWidget(pageLabel(title, "section"));
-    row->addStretch();
-    auto *button = pageButton(link, name);
-    row->addWidget(button);
-    layout->addLayout(row);
-    return button;
-}
-
 class Ranking final : public QWidget
 {
 public:
@@ -212,31 +186,40 @@ public:
         outer->setContentsMargins(0, 0, 0, 0);
         auto *pane = new Pane("rankingScroll");
         outer->addWidget(pane);
-        pane->content->addWidget(pageLabel(QStringLiteral("借阅榜单"), "heading"));
-        period = new QComboBox;
-        period->setObjectName(QStringLiteral("rankingPeriod"));
+
+        auto *panel = new QFrame;
+        panel->setProperty("readerCollectionSurface", true);
+        auto *panelLayout = new QVBoxLayout(panel);
+        panelLayout->setContentsMargins(22, 20, 22, 22);
+        panelLayout->setSpacing(18);
+        auto *header = new QHBoxLayout;
+        header->addWidget(pageLabel(QStringLiteral("借阅榜单"), "section"));
+        header->addStretch();
+
+        period = new QTabBar;
+        period->setObjectName(QStringLiteral("rankingPeriodTabs"));
         period->setAccessibleName(QStringLiteral("榜单周期"));
-        period->addItem(QStringLiteral("本周"));
-        period->addItem(QStringLiteral("近 30 天"));
-        period->addItem(QStringLiteral("历史总榜"));
-        pane->content->addWidget(period, 0, Qt::AlignLeft);
+        period->setExpanding(false);
+        period->setDrawBase(false);
+        period->addTab(QStringLiteral("本周"));
+        period->addTab(QStringLiteral("近 30 天"));
+        period->addTab(QStringLiteral("历史总榜"));
+        header->addWidget(period);
+        panelLayout->addLayout(header);
         notice = messageLabel("rankingNotice");
-        pane->content->addWidget(notice);
-        auto *retry = pageButton(QStringLiteral("刷新"), "refreshRankings");
-        pane->content->addWidget(retry, 0, Qt::AlignLeft);
+        panelLayout->addWidget(notice);
+        auto *retry = pageButton(QStringLiteral("重试"), "refreshRankings");
+        panelLayout->addWidget(retry, 0, Qt::AlignLeft);
         retry->hide();
-        auto *list = new QWidget;
-        rows = new QVBoxLayout(list);
-        rows->setContentsMargins(0, 0, 0, 0);
-        rows->setSpacing(0);
-        pane->content->addWidget(list);
+        cards = new BookGrid(CardLayout::Ranking, this->openDetail, false);
+        panelLayout->addWidget(cards);
+        pane->content->addWidget(panel);
         pane->content->addStretch();
-        connect(period, &QComboBox::currentIndexChanged, this,
-                [this, pane]
-                {
-                    pane->verticalScrollBar()->setValue(0);
-                    refresh();
-                });
+        connect(period, &QTabBar::currentChanged, this, [this, pane]
+        {
+            pane->verticalScrollBar()->setValue(0);
+            refresh();
+        });
         connect(retry, &QPushButton::clicked, this,
                 [this]
                 {
@@ -258,34 +241,13 @@ private:
         const auto error = library.rank(static_cast<ReaderCatalog::Period>(period->currentIndex()), 0, books);
         findChild<QPushButton *>(QStringLiteral("refreshRankings"))->setVisible(!error.isEmpty());
         setMessage(notice, error, books.isEmpty() ? QStringLiteral("该时段暂无借阅记录。") : QString());
-        while (auto *item = rows->takeAt(0))
-        {
-            delete item->widget();
-            delete item;
-        }
-        int rank = 0;
-        for (const auto &book : books)
-        {
-            auto *row = ReaderUi::bookCard(book, CardLayout::Ranking, ++rank);
-            rows->addWidget(row);
-            row->show();
-            auto *divider = new QFrame;
-            divider->setProperty("readerDivider", true);
-            divider->setFixedHeight(1);
-            rows->addWidget(divider);
-            divider->show();
-            connect(row, &QPushButton::clicked, this,
-                    [this, id = book.id]
-                    {
-                        openDetail(id);
-                    });
-        }
+        cards->showBooks(books);
     }
 
     Library library;
     std::function<void(qint64)> openDetail;
-    QComboBox *period;
-    QVBoxLayout *rows;
+    QTabBar *period;
+    BookGrid *cards;
     QLabel *notice;
 };
 
@@ -293,16 +255,55 @@ class Discovery final : public QWidget
 {
 public:
     Discovery(QSqlDatabase database, const Accounts::Session &session, const CatalogActions &actions,
-              const std::function<void()> &openReservations, const std::function<void()> &openRanking)
-        : library(database), catalog(false, database), synchronize(actions.synchronizeStock), model(this)
+              const std::function<void()> &openReservations, std::function<void(const QString &)> openAssistant,
+              std::function<void()> clearGlobalSearch)
+        : library(database), catalog(false, database), synchronize(actions.synchronizeStock),
+          openAssistant(std::move(openAssistant)), clearGlobalSearch(std::move(clearGlobalSearch))
     {
         setObjectName(QStringLiteral("discoveryPage"));
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
+        heading = pageLabel(QStringLiteral("图书发现"), "heading");
+        heading->setContentsMargins(6, 0, 0, 8);
+        layout->addWidget(heading);
+        tabs = new QTabBar;
+        tabs->setObjectName(QStringLiteral("readerDiscoveryTabs"));
+        tabs->setAccessibleName(QStringLiteral("发现栏目"));
+        tabs->setExpanding(false);
+        tabs->setDrawBase(false);
+        for (const QString &name : {QStringLiteral("精选推荐"), QStringLiteral("全部图书"),
+                                    QStringLiteral("借阅榜单"), QStringLiteral("主题书单")})
+        {
+            tabs->addTab(name);
+        }
+        layout->addWidget(tabs, 0, Qt::AlignLeft);
         stack = new QStackedWidget;
-        layout->addWidget(stack);
-        buildHome(openRanking);
+        layout->addWidget(stack, 1);
+        buildHome();
         buildBooks();
+        const auto openDetail = [this](qint64 id) { enter({detailPane, id}); };
+        ranking = new Ranking(database, openDetail);
+        themes = ReaderAssistant::createThemesPage(database, openDetail, synchronize);
+        stack->addWidget(ranking);
+        stack->addWidget(themes);
+        connect(tabs, &QTabBar::currentChanged, this, [this](int index)
+        {
+            if (index < 0)
+            {
+                return;
+            }
+            history.clear();
+            current = {tabPages()[index]};
+            showRoute();
+            if (current.pane == home)
+            {
+                refreshHome();
+            }
+            else if (current.pane == books)
+            {
+                loadBooks();
+            }
+        });
         buildSearch();
         buildRelated();
         detailPane = makePane("bookDetailScroll", true);
@@ -333,7 +334,6 @@ public:
     void openHome()
     {
         history.clear();
-        externalBack = {};
         current = {home};
         showRoute();
         refreshHome();
@@ -341,19 +341,22 @@ public:
 
     void openFromExternal(qint64 id, const std::function<void()> &returnToSource)
     {
-        history.clear();
-        externalBack = returnToSource;
-        current = {detailPane, id};
-        showRoute();
-        QTimer::singleShot(
-            0, this,
-            [this]
-            {
-                if (isVisible() && current.pane == detailPane)
-                {
-                    detailPane->findChild<QPushButton *>(QStringLiteral("readerBack"))->setFocus(Qt::OtherFocusReason);
-                }
-            });
+        enter({detailPane, id, 0, {}, returnToSource});
+    }
+
+    void openSearch(const QString &text, const std::function<void()> &returnToSource)
+    {
+        if (current.pane != search)
+        {
+            enter({search, 0, 0, {}, returnToSource});
+        }
+        else if (returnToSource)
+        {
+            current.returnToSource = returnToSource;
+        }
+        searchText = text;
+        searchDelay->stop();
+        runSearch();
     }
 
 protected:
@@ -377,11 +380,26 @@ protected:
 private:
     struct Route
     {
-        Pane *pane;
+        QWidget *pane;
         qint64 id = 0;
         int scroll = 0;
         QPointer<QWidget> focus;
+        std::function<void()> returnToSource;
     };
+
+    QList<QWidget *> tabPages() const
+    {
+        return {home, books, ranking, themes};
+    }
+
+    QScrollArea *routeScroll(QWidget *pane) const
+    {
+        if (auto *scroll = qobject_cast<QScrollArea *>(pane))
+        {
+            return scroll;
+        }
+        return pane->findChild<QScrollArea *>();
+    }
 
     Pane *makePane(const char *name, bool includeBack = false)
     {
@@ -415,7 +433,10 @@ private:
 
     void enter(Route route)
     {
-        current.scroll = current.pane->verticalScrollBar()->value();
+        if (auto *scroll = routeScroll(current.pane))
+        {
+            current.scroll = scroll->verticalScrollBar()->value();
+        }
         current.focus = QApplication::focusWidget();
         history.append(current);
         current = std::move(route);
@@ -424,94 +445,77 @@ private:
 
     void back()
     {
-        if (!history.isEmpty())
+        if (history.isEmpty())
         {
-            current = history.takeLast();
-            showRoute();
             return;
         }
-        if (externalBack)
+        const auto returnToSource = current.returnToSource;
+        current = history.takeLast();
+        showRoute();
+        if (returnToSource)
         {
-            auto callback = std::exchange(externalBack, {});
-            current = {home};
-            stack->setCurrentWidget(home);
-            callback();
+            returnToSource();
         }
     }
 
     void showRoute()
     {
+        const auto index = tabPages().indexOf(current.pane);
+        heading->setVisible(index >= 0);
+        tabs->setVisible(index >= 0);
+        if (index >= 0)
+        {
+            const QSignalBlocker block(tabs);
+            tabs->setCurrentIndex(static_cast<int>(index));
+        }
         stack->setCurrentWidget(current.pane);
         if (current.pane == detailPane)
         {
             detail->load(current.id);
         }
-        else if (current.pane == related)
+        else if (current.pane == related && relatedId != current.id)
         {
-            if (relatedId != current.id)
+            loadRelated();
+        }
+        if (shelvesChanged && index == 0)
+        {
+            refreshHome();
+            shelvesChanged = false;
+        }
+        else if (shelvesChanged && index == 1)
+        {
+            loadBooks();
+            shelvesChanged = false;
+        }
+        if (current.pane->layout())
+        {
+            current.pane->layout()->activate();
+        }
+        if (current.focus && current.focus->isVisible())
+        {
+            current.focus->setFocus(Qt::OtherFocusReason);
+        }
+        else if (auto *backButton = current.pane->findChild<QPushButton *>(QStringLiteral("readerBack")))
+        {
+            backButton->setFocus(Qt::OtherFocusReason);
+        }
+        if (auto *scroll = routeScroll(current.pane))
+        {
+            const int value = current.scroll;
+            const QWidget *pane = current.pane;
+            QTimer::singleShot(0, this, [this, pane, scroll, value]
             {
-                loadRelated();
-            }
+                if (current.pane == pane)
+                {
+                    scroll->verticalScrollBar()->setValue(value);
+                }
+            });
         }
-        else if (current.pane == search)
-        {
-            keyword->setFocus(Qt::OtherFocusReason);
-        }
-        if (shelvesChanged && (current.pane == home || current.pane == books))
-        {
-            if (current.pane == home)
-            {
-                refreshHome();
-                shelvesChanged = false;
-            }
-            else
-            {
-                loadBooks();
-            }
-        }
-        current.pane->widget()->layout()->activate();
-        const auto *pane = current.pane;
-        const int scroll = current.scroll;
-        auto focus = current.focus;
-        if (focus && focus->isVisible())
-        {
-            focus->setFocus(Qt::OtherFocusReason);
-        }
-        else if (current.pane != home && current.pane != search)
-        {
-            current.pane->findChild<QPushButton *>(QStringLiteral("readerBack"))->setFocus(Qt::OtherFocusReason);
-        }
-        QTimer::singleShot(0, this,
-                           [this, pane, scroll]
-                           {
-                               if (current.pane == pane)
-                               {
-                                   current.pane->verticalScrollBar()->setValue(scroll);
-                               }
-                           });
     }
 
-    void buildHome(const std::function<void()> &openRanking)
+    void buildHome()
     {
         home = makePane("discoveryHome");
-        auto *searchButton =
-            pageButton(QStringLiteral("搜索书名、作者或感兴趣的内容"), "openReaderSearch", "readerSearchTrigger");
-        searchButton->setIcon(searchIcon());
-        searchButton->setIconSize(QSize(20, 20));
-        home->content->addWidget(searchButton);
-        connect(searchButton, &QPushButton::clicked, this,
-                [this]
-                {
-                    enter({search});
-                });
-        home->content->addSpacing(6);
-        auto *all = sectionHeader(home->content, QStringLiteral("精选图书"), QStringLiteral("查看全部  ›"), "openAllBooks");
-        connect(all, &QPushButton::clicked, this,
-                [this]
-                {
-                    loadBooks();
-                    enter({books});
-                });
         homeNotice = messageLabel("homeNotice");
         home->content->addWidget(homeNotice);
         auto *retry = pageButton(QStringLiteral("重试"), "refreshDiscovery");
@@ -523,13 +527,6 @@ private:
                     refreshHome();
                 });
         featuredGrid = addGrid(home, CardLayout::Cover, true);
-        home->content->addSpacing(16);
-        auto *ranking =
-            sectionHeader(home->content, QStringLiteral("本周热门"), QStringLiteral("完整榜单  ›"), "openRankings");
-        connect(ranking, &QPushButton::clicked, this, openRanking);
-        hotNotice = messageLabel("hotNotice");
-        home->content->addWidget(hotNotice);
-        hotGrid = addGrid(home, CardLayout::Compact);
         home->content->addStretch();
     }
 
@@ -537,23 +534,18 @@ private:
     {
         const int scroll = home->verticalScrollBar()->value();
         QVector<Book> featured;
-        QVector<Book> hot;
         const QString synchronizeError = synchronize ? synchronize() : QString();
         const QString featuredError = library.featured(5, featured);
-        const QString rankError = library.rank(ReaderCatalog::Period::Week, 3, hot);
         const auto error = featuredError.isEmpty() ? synchronizeError : featuredError;
         setMessage(homeNotice, error, featured.isEmpty() ? QStringLiteral("暂无上架图书。") : QString());
         home->findChild<QPushButton *>(QStringLiteral("refreshDiscovery"))->setVisible(!error.isEmpty());
-        setMessage(hotNotice, rankError, hot.isEmpty() ? QStringLiteral("本周暂无借阅记录。") : QString());
         featuredGrid->showBooks(featured);
-        hotGrid->showBooks(hot);
         home->verticalScrollBar()->setValue(scroll);
     }
 
     void buildBooks()
     {
-        books = makePane("readerBooks", true);
-        books->content->addWidget(pageLabel(QStringLiteral("全部馆藏"), "heading"));
+        books = makePane("readerBooks");
         auto *filters = new QHBoxLayout;
         filters->setSpacing(10);
         category = new QComboBox;
@@ -680,157 +672,114 @@ private:
     void buildSearch()
     {
         search = makePane("readerSearch", true);
-        auto *inputRow = new QHBoxLayout;
-        inputRow->setSpacing(8);
-        keyword = new QLineEdit;
-        keyword->setObjectName(QStringLiteral("searchKeyword"));
-        keyword->setAccessibleName(QStringLiteral("馆藏搜索"));
-        keyword->setPlaceholderText(QStringLiteral("输入书名、作者、ISBN、分类或标签"));
-        keyword->setMaxLength(400);
-        keyword->addAction(searchIcon(), QLineEdit::LeadingPosition);
-        inputRow->addWidget(keyword, 1);
-        auto *searchButton = pageButton(QStringLiteral("搜索"), "submitSearch", "primary");
+        search->content->addWidget(pageLabel(QStringLiteral("搜索结果"), "heading"));
+        searchSummary = pageLabel({}, "body");
+        searchSummary->setObjectName(QStringLiteral("searchSummary"));
+        searchSummary->setWordWrap(true);
+        search->content->addWidget(searchSummary);
+
+        auto *actions = new QHBoxLayout;
         auto *clear = pageButton(QStringLiteral("清空"), "clearSearch");
-        inputRow->addWidget(searchButton);
-        inputRow->addWidget(clear);
-        search->content->addLayout(inputRow);
-        auto *advanced=new QGridLayout;
-        titlePart=new QLineEdit; authorPart=new QLineEdit; categoryPart=new QLineEdit;
-        titlePart->setObjectName("titleFilter"); authorPart->setObjectName("authorFilter"); categoryPart->setObjectName("searchCategory");
-        titlePart->setPlaceholderText(QStringLiteral("书名包含…")); authorPart->setPlaceholderText(QStringLiteral("作者包含…"));
-        categoryPart->setPlaceholderText(QStringLiteral("完整分类名称，可留空"));
-        const QList<QPair<QString,QLineEdit*>> inputs{{QStringLiteral("书名"),titlePart},{QStringLiteral("作者"),authorPart},{QStringLiteral("分类"),categoryPart}};
-        for (int i=0;i<inputs.size();++i) {
-            inputs[i].second->setAccessibleName(inputs[i].first); inputs[i].second->setClearButtonEnabled(true);
-            advanced->addWidget(new QLabel(inputs[i].first),i,0); advanced->addWidget(inputs[i].second,i,1);
-            connect(inputs[i].second,&QLineEdit::returnPressed,this,[this]{runSearch(false);});
+        auto *filters = pageButton(QStringLiteral("高级筛选"), "toggleSearchFilters");
+        filters->setCheckable(true);
+        filters->setAccessibleDescription(QStringLiteral("展开书名、作者、分类和可借状态筛选"));
+        auto *ask = pageButton(QStringLiteral("让 AI 馆长帮我找书"), "naturalSearch");
+        actions->addWidget(clear);
+        actions->addWidget(filters);
+        actions->addStretch();
+        actions->addWidget(ask);
+        search->content->addLayout(actions);
+        connect(ask, &QPushButton::clicked, this, [this] { openAssistant(searchText); });
+
+        auto *advanced = new QWidget;
+        auto *fields = new QGridLayout(advanced);
+        titlePart = new QLineEdit;
+        authorPart = new QLineEdit;
+        categoryPart = new QLineEdit;
+        titlePart->setObjectName(QStringLiteral("titleFilter"));
+        authorPart->setObjectName(QStringLiteral("authorFilter"));
+        categoryPart->setObjectName(QStringLiteral("searchCategory"));
+        const QList<QPair<QString, QLineEdit *>> inputs{
+            {QStringLiteral("书名"), titlePart}, {QStringLiteral("作者"), authorPart},
+            {QStringLiteral("分类"), categoryPart}};
+        for (int i = 0; i < inputs.size(); ++i)
+        {
+            const auto &entry = inputs[i];
+            entry.second->setAccessibleName(entry.first);
+            entry.second->setClearButtonEnabled(true);
+            fields->addWidget(new QLabel(entry.first), i, 0);
+            fields->addWidget(entry.second, i, 1);
         }
-        searchAvailable=new QCheckBox(QStringLiteral("只看可借")); searchAvailable->setObjectName("searchAvailableOnly");
-        advanced->addWidget(searchAvailable,2,2);
-        search->content->addLayout(advanced);
-        auto *semantic =
-            sectionHeader(search->content, QStringLiteral("搜索结果"), QStringLiteral("自然语言搜索"), "naturalSearch");
-        semantic->setToolTip(QStringLiteral("描述阅读需求后，点击从馆藏匹配相关图书"));
+        categoryPart->setPlaceholderText(QStringLiteral("完整分类名称"));
+        searchAvailable = new QCheckBox(QStringLiteral("只看可借"));
+        searchAvailable->setObjectName(QStringLiteral("searchAvailableOnly"));
+        fields->addWidget(searchAvailable, 3, 1);
+        search->content->addWidget(advanced);
+        advanced->hide();
+        connect(filters, &QPushButton::toggled, advanced, &QWidget::setVisible);
+
         searchNotice = messageLabel("emptyState");
         search->content->addWidget(searchNotice);
+        retrySearch = pageButton(QStringLiteral("重试"), "retryReaderSearch");
+        search->content->addWidget(retrySearch, 0, Qt::AlignLeft);
         searchGrid = addGrid(search, CardLayout::Cover);
         search->content->addStretch();
-        setMessage(searchNotice, {}, QStringLiteral("输入关键词查找馆藏图书。"));
 
-        auto *delay = new QTimer(search);
-        delay->setSingleShot(true);
-        delay->setInterval(280);
-        connect(keyword, &QLineEdit::textChanged, this,
-                [this, delay, semantic](const QString &text)
-                {
-                    model.cancel();
-                    ++searchVersion;
-                    semantic->setEnabled(!text.trimmed().isEmpty());
-                    if (text.trimmed().isEmpty())
-                    {
-                        delay->stop();
-                        runSearch(false);
-                        return;
-                    }
-                    setMessage(searchNotice, {}, QStringLiteral("正在搜索…"));
-                    delay->start();
-                });
-        semantic->setEnabled(false);
-        connect(delay, &QTimer::timeout, this,
-                [this]
-                {
-                    runSearch(false);
-                });
-        const auto submit = [this, delay]
+        searchDelay = new QTimer(search);
+        searchDelay->setSingleShot(true);
+        searchDelay->setInterval(280);
+        const auto submit = [this]
         {
-            delay->stop();
-            runSearch(false);
+            searchDelay->stop();
+            runSearch();
         };
-        connect(searchButton, &QPushButton::clicked, this, submit);
-        connect(keyword, &QLineEdit::returnPressed, this, submit);
-        connect(semantic, &QPushButton::clicked, this,
-                [this, delay]
-                {
-                    delay->stop();
-                    runSearch(true);
-                });
-        for (auto *input : {titlePart,authorPart,categoryPart}) {
-            connect(input,&QLineEdit::textChanged,this,[this,delay]{ model.cancel(); ++searchVersion; delay->start(); });
+        for (auto *input : {titlePart, authorPart, categoryPart})
+        {
+            connect(input, &QLineEdit::textChanged, searchDelay, qOverload<>(&QTimer::start));
+            connect(input, &QLineEdit::returnPressed, this, submit);
         }
-        connect(searchAvailable,&QCheckBox::toggled,this,[this,delay]{ model.cancel(); ++searchVersion; delay->start(); });
-        connect(clear, &QPushButton::clicked, this,
-                [this]
-                {
-                    const QSignalBlocker block(keyword);
-                    keyword->clear(); titlePart->clear(); authorPart->clear(); categoryPart->clear(); searchAvailable->setChecked(false);
-                    runSearch(false);
-                    keyword->setFocus(Qt::OtherFocusReason);
-                });
+        connect(searchAvailable, &QCheckBox::toggled, searchDelay, qOverload<>(&QTimer::start));
+        connect(searchDelay, &QTimer::timeout, this, submit);
+        connect(retrySearch, &QPushButton::clicked, this, submit);
+        connect(clear, &QPushButton::clicked, this, [this, submit]
+        {
+            searchText.clear();
+            titlePart->clear();
+            authorPart->clear();
+            categoryPart->clear();
+            searchAvailable->setChecked(false);
+            clearGlobalSearch();
+            submit();
+        });
     }
 
-    Catalog::Filter advancedFilter() const {
-        Catalog::Filter filter;
-        filter.title=titlePart->text(); filter.author=authorPart->text();
-        filter.category=categoryPart->text().trimmed(); filter.availableOnly=searchAvailable->isChecked();
-        return filter;
-    }
-    void runSearch(bool semantic)
+    void runSearch()
     {
-        model.cancel();
-        const quint64 serial = ++searchVersion;
-        const auto text = keyword->text().trimmed();
+        Catalog::Filter filter;
+        filter.title = titlePart->text().trimmed();
+        filter.author = authorPart->text().trimmed();
+        filter.category = categoryPart->text().trimmed();
+        filter.availableOnly = searchAvailable->isChecked();
         search->verticalScrollBar()->setValue(0);
-        const auto filter=advancedFilter();
-        if (text.isEmpty() && filter.title.trimmed().isEmpty() && filter.author.trimmed().isEmpty() && filter.category.isEmpty() && !filter.availableOnly)
+        search->findChild<QPushButton *>(QStringLiteral("naturalSearch"))->setEnabled(!searchText.isEmpty());
+        if (searchText.isEmpty() && filter.title.isEmpty() && filter.author.isEmpty()
+            && filter.category.isEmpty() && !filter.availableOnly)
         {
+            searchSummary->clear();
+            retrySearch->hide();
             searchGrid->showBooks({});
             setMessage(searchNotice, {}, QStringLiteral("输入关键词查找馆藏图书。"));
             return;
         }
-        if (!semantic)
-        {
-            QVector<Book> matches;
-            const auto error = library.search(text, filter, matches);
-            publishSearch(matches, error);
-            return;
-        }
-
-        setMessage(searchNotice, {}, QStringLiteral("正在理解阅读需求…"));
-        model.extractIntent(text,
-                            [this, serial, text, filter](std::optional<ReaderCatalog::SearchIntent> intent)
-                            {
-                                if (serial != searchVersion)
-                                {
-                                    return;
-                                }
-                                QVector<Book> matches;
-                                auto error = library.recommend(text, intent.value_or(ReaderCatalog::SearchIntent{}), matches);
-                                if (error.isEmpty() && matches.isEmpty() && intent)
-                                {
-                                    ReaderCatalog::SearchIntent localIntent;
-                                    localIntent.availableOnly = intent->availableOnly;
-                                    intent.reset();
-                                    error = library.recommend(text, localIntent, matches);
-                                }
-                                if (error.isEmpty()) {
-                                    QVector<Book> permitted;
-                                    error=library.search({},filter,permitted);
-                                    QSet<qint64> allowed;
-                                    for(const auto &book:permitted) allowed.insert(book.id);
-                                    matches.erase(std::remove_if(matches.begin(),matches.end(),[&allowed](const Book &book){return !allowed.contains(book.id);}),matches.end());
-                                }
-                                publishSearch(matches, error, !intent.has_value());
-                            });
-    }
-
-    void publishSearch(const QVector<Book> &results, const QString &error, bool fallback = false)
-    {
-        const auto empty = results.isEmpty() ? QStringLiteral("未找到匹配的图书，请尝试其他关键词。") : QString();
-        const auto state = fallback ? (empty.isEmpty() ? QStringLiteral("已使用本地关键词和标签匹配。")
-                                                       : QStringLiteral("本地关键词和标签未匹配到图书，请尝试其他关键词。"))
-                                    : empty;
-        searchGrid->showBooks(results);
-        setMessage(searchNotice, error, state);
+        QVector<Book> matches;
+        const auto error = library.search(searchText, filter, matches);
+        const QString label = searchText.isEmpty() ? QStringLiteral("高级筛选")
+                                                   : QStringLiteral("“%1”").arg(searchText);
+        searchSummary->setText(error.isEmpty() ? QStringLiteral("%1 · %2 本图书").arg(label).arg(matches.size())
+                                               : label);
+        retrySearch->setVisible(!error.isEmpty());
+        searchGrid->showBooks(matches);
+        setMessage(searchNotice, error, matches.isEmpty() ? QStringLiteral("未找到相关图书。") : QString());
     }
 
     void buildRelated()
@@ -863,51 +812,57 @@ private:
     Library library;
     Catalog::Service catalog;
     std::function<QString()> synchronize;
-    ReaderAssistant::Model model;
+    std::function<void(const QString &)> openAssistant;
+    std::function<void()> clearGlobalSearch;
+    QLabel *heading;
+    QTabBar *tabs;
     QStackedWidget *stack;
     Pane *home;
     Pane *books;
+    QWidget *ranking;
+    QWidget *themes;
     Pane *search;
     Pane *related;
     Pane *detailPane;
     ReaderUi::BookDetail *detail;
     QLabel *homeNotice;
-    QLabel *hotNotice;
     QLabel *booksNotice;
     QLabel *searchNotice;
+    QLabel *searchSummary;
+    QPushButton *retrySearch;
+    QTimer *searchDelay;
     QLabel *relatedNotice;
     QLabel *count;
     QComboBox *category;
     QComboBox *sorting;
-    QLineEdit *keyword, *titlePart, *authorPart, *categoryPart;
+    QLineEdit *titlePart, *authorPart, *categoryPart;
     QCheckBox *searchAvailable;
     QPushButton *previous;
     QPushButton *next;
     BookGrid *featuredGrid;
-    BookGrid *hotGrid;
     BookGrid *booksGrid;
     BookGrid *searchGrid;
     BookGrid *relatedGrid;
     bool shelvesChanged = false;
     int bookPage = 0;
-    quint64 searchVersion = 0;
+    QString searchText;
     qint64 relatedId = 0;
     QVector<Book> listedBooks;
     Route current{};
     QVector<Route> history;
-    std::function<void()> externalBack;
 };
 }
 
 QWidget *createDiscoveryPage(QSqlDatabase database, const Accounts::Session &session, const CatalogActions &actions,
-                             const std::function<void()> &openReservations, const std::function<void()> &openRanking)
+                             const std::function<void()> &openReservations,
+                             std::function<void(const QString &)> openAssistant, std::function<void()> clearGlobalSearch)
 {
-    return new Discovery(database, session, actions, openReservations, openRanking);
+    return new Discovery(database, session, actions, openReservations, std::move(openAssistant), std::move(clearGlobalSearch));
 }
 
-QWidget *createReaderRanking(QSqlDatabase database, const std::function<void(qint64)> &openDetail)
+void showReaderSearch(QWidget *page, const QString &text, const std::function<void()> &returnToSource)
 {
-    return new Ranking(database, openDetail);
+    static_cast<Discovery *>(page)->openSearch(text, returnToSource);
 }
 
 void showDiscoveryHome(QWidget *page)
