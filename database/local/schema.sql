@@ -15,6 +15,12 @@ CREATE TABLE IF NOT EXISTS readers (
     contact TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS reader_identities (
+    reader_id INTEGER PRIMARY KEY REFERENCES readers(id) ON DELETE CASCADE,
+    nickname TEXT NOT NULL,
+    avatar_png BLOB NOT NULL
+);
+
 -- Existing reader accounts get a profile with the same numeric id, so any
 -- historical loans.reader_id values keep pointing at the same reader.
 INSERT OR IGNORE INTO readers (id, user_id, card_no, full_name, contact)

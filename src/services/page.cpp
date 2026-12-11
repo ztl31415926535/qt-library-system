@@ -4,6 +4,7 @@
 #include "../loans/circulation.h"
 #include "../ui_visuals.h"
 #include "../pages.h"
+#include "../reader/record_cover.h"
 
 #include <QAbstractButton>
 #include <QComboBox>
@@ -141,12 +142,15 @@ public:
         table->setAccessibleName(QStringLiteral("我的预约记录"));
         model = configureTable(table,
             {QStringLiteral("预约编号"), QStringLiteral("图书"), QStringLiteral("状态"),
-             QStringLiteral("预约时间（北京时间）"), QStringLiteral("取书截止（北京时间）")}, 1);
+             QStringLiteral("预约时间"), QStringLiteral("取书截止")}, 1);
+        table->setIconSize(QSize(ReaderUi::recordCoverWidth, ReaderUi::recordCoverHeight));
+        table->verticalHeader()->setDefaultSectionSize(58);
         auto *header = table->horizontalHeader();
         for (const int column : {3, 4})
         {
             header->setSectionResizeMode(column, QHeaderView::Interactive);
-            header->resizeSection(column, 163);
+            header->resizeSection(column, 149);
+            model->setHeaderData(column, Qt::Horizontal, QStringLiteral("北京时间"), Qt::ToolTipRole);
         }
         layout->addWidget(table, 1);
 
@@ -185,6 +189,33 @@ public:
         reload();
     }
 
+    void focusRecord(qint64 id, const QDateTime &expectedDeadline)
+    {
+        stateFilter->setCurrentIndex(0);
+        if (!loadError.isEmpty())
+        {
+            return;
+        }
+        for (int row = 0; row < model->rowCount(); ++row)
+        {
+            const auto index = model->index(row, 0);
+            if (index.data(Qt::UserRole).toLongLong() == id)
+            {
+                table->selectRow(row);
+                table->scrollTo(index);
+                table->setFocus();
+                const auto *reservation = selected();
+                if (reservation && (reservation->status != QStringLiteral("ready") || isExpired(*reservation)
+                                    || reservation->expiresAt != expectedDeadline))
+                {
+                    LibraUi::setFeedback(status, QStringLiteral("该领取提醒已更新，以下为当前预约记录。"));
+                }
+                return;
+            }
+        }
+        LibraUi::setFeedback(status, QStringLiteral("该预约记录已不可用，列表已刷新。"));
+    }
+
 private:
     qint64 selectedId() const
     {
@@ -221,6 +252,10 @@ private:
         if (loadError.isEmpty())
         {
             reservations = std::move(refreshed);
+            if (session.readerId && !reservations.isEmpty())
+            {
+                coverPaths = ReaderUi::readRecordCoverPaths(db, *session.readerId, ReaderUi::RecordSource::Reservations);
+            }
         }
         render(id);
         if (!message.isEmpty() && loadError.isEmpty())
@@ -263,7 +298,7 @@ private:
             {
                 state->setForeground(QColor("#9C3944"));
             }
-            model->appendRow({number, new QStandardItem(reservation.title), state,
+            model->appendRow({number, ReaderUi::recordTitle(reservation.title, coverPaths.value(reservation.id)), state,
                               new QStandardItem(chinaTime(reservation.requestedAt)),
                               new QStandardItem(chinaTime(reservation.expiresAt))});
         }
@@ -337,6 +372,7 @@ private:
     QSqlDatabase db;
     Accounts::Session session;
     QVector<Circulation::ReservationRecord> reservations;
+    QHash<qint64, QString> coverPaths;
     QTableView *table;
     QStandardItemModel *model;
     QLabel *status;
@@ -409,4 +445,12 @@ QWidget *createServicesPage(bool admin)
 {
     return new QLabel(admin ? QStringLiteral("逾期查询：查看未按时归还的图书")
                            : QStringLiteral("续借、预约和预约状态"));
+}
+
+void focusReaderReservation(QWidget *page, qint64 reservationId, const QDateTime &expectedDeadline)
+{
+    if (auto *reservations = dynamic_cast<ReservationsPage *>(page))
+    {
+        reservations->focusRecord(reservationId, expectedDeadline);
+    }
 }

@@ -734,6 +734,10 @@ QPushButton[readerCard="cover"]
 {
     min-height: 290px;
 }
+QPushButton[readerCard="ranked"]
+{
+    min-height: 368px;
+}
 QPushButton[readerCard="row"]
 {
     min-height: 104px;
@@ -771,3 +775,175 @@ QWidget#loginBrand { background: #355d9f; }
 QLabel#loginBrandTitle { color: #ffffff; }
 QLabel#loginBrandText, QLabel#loginMark { color: #e4edfc; }
 QLabel#connectionBadge { padding: 4px 8px; border-radius: 5px; }
+
+QWidget#readerEventCanvas
+{
+    background: #F5F7FA;
+}
+QFrame[panel="true"]
+{
+    background: #FFFFFF;
+    border: 1px solid #DFE6EF;
+    border-radius: 12px;
+}
+QLabel#sectionTitle, QLabel[sectionTitle="true"]
+{
+    font-weight: 600;
+}
+QCalendarWidget#borrowMonthView QWidget#qt_calendar_navigationbar
+{
+    background: #EAF1FB;
+}
+QCalendarWidget#borrowMonthView QToolButton
+{
+    color: #284E87;
+    font-weight: 600;
+    background: transparent;
+}
+QCalendarWidget#borrowMonthView QAbstractItemView
+{
+    background: #FFFFFF;
+    alternate-background-color: #F5F7FA;
+    color: #17263B;
+    selection-background-color: #D9E8FE;
+    selection-color: #17263B;
+}
+
+QListWidget#roleNavigation[readerNavigation="true"]
+{
+    font-size: 18px;
+    font-weight: 500;
+}
+QLabel#readerDemoBadge
+{
+    color: #52647B;
+    font-size: 13px;
+    padding: 5px;
+}
+QLineEdit#globalSearchInput
+{
+    min-height: 48px;
+    color: #18283E;
+    background: #F5F7FA;
+    border: 1px solid #DCE4EE;
+    border-radius: 9px;
+    padding: 0 15px;
+    font-size: 16px;
+}
+QLineEdit#globalSearchInput:focus
+{
+    background: #FFFFFF;
+    border: 2px solid #416BA5;
+    padding: 0 14px;
+}
+QPushButton#globalAssistant
+{
+    min-height: 48px;
+    color: #315782;
+    background: #E8EFF9;
+    border: 1px solid #E8EFF9;
+    padding: 0 14px;
+    font-size: 16px;
+    font-weight: 600;
+}
+QPushButton#globalAssistant:hover
+{
+    background: #DAE6F6;
+}
+QPushButton#globalAssistant:pressed
+{
+    background: #CCDDF1;
+}
+QPushButton#globalAssistant:focus, QPushButton#readerAccountButton:focus
+{
+    border: 2px solid #416BA5;
+}
+QPushButton#globalSearchButton
+{
+    min-height: 48px;
+    padding: 0 16px;
+    background: #416BA5;
+    border: 1px solid #416BA5;
+    font-size: 16px;
+}
+QPushButton#globalSearchButton:hover
+{
+    background: #365B90;
+}
+QPushButton#globalSearchButton:pressed
+{
+    background: #2F4F7E;
+}
+QPushButton#globalSearchButton:disabled
+{
+    color: #4D627E;
+    background: #E8EFF9;
+    border-color: #E8EFF9;
+}
+QPushButton#globalSearchButton:focus
+{
+    border: 2px solid #18283E;
+}
+QPushButton#readerAccountButton
+{
+    border: 1px solid transparent;
+    border-radius: 22px;
+    background: transparent;
+    padding: 0;
+}
+QPushButton#readerAccountButton:hover
+{
+    background: #E8EFF9;
+}
+QPushButton#readerConnectionWarning
+{
+    color: #8A3E39;
+    background: #FFF4F1;
+    border-color: #EDCCC8;
+}
+QTabBar#readerDiscoveryTabs::tab, QTabBar#rankingPeriodTabs::tab
+{
+    color: #416BA5;
+    background: #FFFFFF;
+    border: 1px solid #DCE4EE;
+    border-radius: 9px;
+    min-width: 82px;
+    min-height: 24px;
+    margin: 1px 6px 5px 0;
+    padding: 8px 13px;
+    font-size: 15px;
+}
+QTabBar#readerDiscoveryTabs::tab:selected, QTabBar#rankingPeriodTabs::tab:selected
+{
+    color: #FFFFFF;
+    background: #416BA5;
+    border-color: #416BA5;
+    font-weight: 600;
+}
+QTabBar#readerDiscoveryTabs::tab:hover:!selected, QTabBar#rankingPeriodTabs::tab:hover:!selected
+{
+    background: #E8EFF9;
+}
+QTabBar#readerDiscoveryTabs::tab:focus, QTabBar#rankingPeriodTabs::tab:focus
+{
+    border-color: #18283E;
+}
+QTabBar#readerDiscoveryTabs::base, QTabBar#rankingPeriodTabs::base
+{
+    height: 0;
+    border: 0;
+}
+QFrame[readerCollectionSurface="true"]
+{
+    background: #FFFFFF;
+    border: 1px solid #DCE4EE;
+    border-radius: 14px;
+}
+QLabel[readerText="rankBadge"]
+{
+    color: #365B90;
+    background: #E8EFF9;
+    border-radius: 7px;
+    padding: 5px 9px;
+    font-size: 14px;
+}

@@ -306,44 +306,4 @@ QWidget *createReaderManagementPage(
     return page;
 }
 
-QWidget *createReaderProfilePage(QSqlDatabase database, const Session &session)
-{
-    auto *page = new QWidget;
-    page->setObjectName(QStringLiteral("readerProfilePage"));
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 0, 0, 0);
-    auto *form = new QFormLayout;
-    form->setVerticalSpacing(14);
-    layout->addLayout(form);
-    auto *name = plainLabel();
-    name->setObjectName(QStringLiteral("profileName"));
-    auto *card = plainLabel();
-    auto *username = plainLabel();
-    auto *contact = plainLabel();
-    form->addRow(QStringLiteral("姓名"), name);
-    form->addRow(QStringLiteral("借书证号"), card);
-    form->addRow(QStringLiteral("用户名"), username);
-    form->addRow(QStringLiteral("联系方式"), contact);
-    auto *status = plainLabel();
-    status->setObjectName(QStringLiteral("formError"));
-    status->setWordWrap(true);
-    layout->addWidget(status);
-    auto *refresh = new QPushButton(QStringLiteral("刷新资料"));
-    layout->addWidget(refresh, 0, Qt::AlignLeft);
-    layout->addStretch(1);
-    const auto load = [=]
-    {
-        ReaderRecord reader;
-        const QString error = readMyProfile(database, session, reader);
-        name->setText(reader.fullName);
-        card->setText(reader.cardNumber);
-        username->setText(reader.username);
-        contact->setText(reader.contact);
-        status->setText(error);
-        status->setVisible(!error.isEmpty());
-    };
-    QObject::connect(refresh, &QPushButton::clicked, page, load);
-    load();
-    return page;
-}
 }

@@ -9,17 +9,29 @@
 #include "reader/book_detail.h"
 #include "reader/catalog_import.h"
 
+#include <QCalendarWidget>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QHash>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLineEdit>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QTabBar>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTimeZone>
@@ -31,6 +43,8 @@ namespace
 {
 const QString samplePassword = QStringLiteral("123456");
 const QString relayTitle = QStringLiteral("预约接力 · 唯一馆藏");
+const QString profileNickname = QStringLiteral("松窗读者");
+const QColor profilePortraitColor("#317ca5");
 
 class TestDatabase
 {
@@ -63,24 +77,112 @@ void checkSuccess(const QString &message)
     QVERIFY2(message.isEmpty(), qPrintable(message));
 }
 
+template <typename Widget>
+Widget *visibleChild(const QWidget &window, const QString &name)
+{
+    for (auto *child : window.findChildren<Widget *>(name))
+    {
+        if (child->isVisible())
+        {
+            return child;
+        }
+    }
+    return nullptr;
+}
+
 void login(QWidget &window, const QString &username, const QString &password)
 {
-    auto *name = window.findChild<QLineEdit *>("loginUsername");
-    auto *secret = window.findChild<QLineEdit *>("loginPassword");
-    QVERIFY(name);
-    QVERIFY(secret);
-    if (auto *role = window.findChild<QPushButton *>(username == QStringLiteral("admin") ? "loginRoleAdmin" : "loginRoleReader")) role->click();
+    QLineEdit *name = nullptr;
+    QTRY_VERIFY(name = visibleChild<QLineEdit>(window, QStringLiteral("loginUsername")));
+    auto *secret = visibleChild<QLineEdit>(window, QStringLiteral("loginPassword"));
+    auto *submit = visibleChild<QPushButton>(window, QStringLiteral("loginSubmit"));
+    QVERIFY(secret && submit);
+    const QString roleName = username == QStringLiteral("admin") ? QStringLiteral("loginRoleAdmin")
+                                                                : QStringLiteral("loginRoleReader");
+    if (auto *role = visibleChild<QPushButton>(window, roleName))
+    {
+        role->click();
+    }
     name->setText(username);
     secret->setText(password);
-    QTest::keyClick(secret, Qt::Key_Return);
+    submit->click();
 }
 
 void logout(QWidget &window)
 {
-    auto *button = window.findChild<QPushButton *>("logoutButton");
+    auto *button = visibleChild<QPushButton>(window, QStringLiteral("logoutButton"));
     QVERIFY(button);
     button->click();
-    QTRY_VERIFY(window.findChild<QLineEdit *>("loginUsername"));
+    QTRY_VERIFY(visibleChild<QLineEdit>(window, QStringLiteral("loginUsername")));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+QColor centerPixel(const QPixmap &pixmap)
+{
+    const auto image = pixmap.toImage();
+    return image.isNull() ? QColor{} : image.pixelColor(image.width() / 2, image.height() / 2);
+}
+
+void selectAvatar(QWidget &editor, const QString &path)
+{
+    QTimer::singleShot(20, &editor, [path]
+    {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const QFileInfo selected(path);
+        dialog->setDirectory(selected.absolutePath());
+        if (auto *fileName = dialog->findChild<QLineEdit *>("fileNameEdit"))
+        {
+            fileName->setText(selected.fileName());
+        }
+        const auto files = dialog->selectedFiles();
+        dialog->QDialog::done(QDialog::Accepted);
+        QCOMPARE(QFileInfo(files.value(0)).canonicalFilePath(), selected.canonicalFilePath());
+    });
+    auto *choose = editor.findChild<QPushButton *>("profileChooseAvatar");
+    QVERIFY(choose);
+    choose->click();
+}
+
+void discardProfileChanges(QWidget &editor)
+{
+    QTimer::singleShot(0, &editor, []
+    {
+        auto *confirmation = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        QVERIFY(confirmation);
+        for (auto *button : confirmation->buttons())
+        {
+            if (button->text() == QStringLiteral("放弃修改"))
+            {
+                button->click();
+                return;
+            }
+        }
+        QFAIL("未找到放弃资料修改的按钮");
+    });
+    auto *cancel = editor.findChild<QPushButton *>("profileCancel");
+    QVERIFY(cancel);
+    cancel->click();
+}
+
+void editProfile(QWidget &window, const std::function<void(QDialog &)> &perform)
+{
+    auto *edit = window.findChild<QPushButton *>("editReaderProfile");
+    QVERIFY(edit && edit->isVisible() && edit->isEnabled());
+    bool editorOpened = false;
+    QTimer::singleShot(0, &window, [&perform, &editorOpened]
+    {
+        auto *editor = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(editor && editor->objectName() == QStringLiteral("readerProfileEditor"));
+        editorOpened = true;
+        perform(*editor);
+        if (editor->isVisible())
+        {
+            editor->done(QDialog::Rejected);
+        }
+    });
+    edit->click();
+    QVERIFY(editorOpened);
 }
 
 QStringList pageIds(const QListWidget &navigation)
@@ -93,20 +195,72 @@ QStringList pageIds(const QListWidget &navigation)
     return ids;
 }
 
+bool selectDiscoveryTab(QWidget &window, int index)
+{
+    auto *tabs = window.findChild<QTabBar *>("readerDiscoveryTabs");
+    if (!tabs || !tabs->isVisible() || index < 0 || index >= tabs->count())
+    {
+        return false;
+    }
+    tabs->setCurrentIndex(index);
+    return tabs->currentIndex() == index;
+}
+
+QString activeSection(const QWidget &window)
+{
+    const auto *navigation = visibleChild<QListWidget>(window, QStringLiteral("roleNavigation"));
+    return navigation && navigation->currentItem()
+        ? navigation->currentItem()->data(Qt::UserRole).toString() : QString{};
+}
+
 bool goToPage(QWidget &window, const QString &pageId)
 {
-    auto *navigation = window.findChild<QListWidget *>("roleNavigation");
+    auto *navigation = visibleChild<QListWidget>(window, QStringLiteral("roleNavigation"));
     if (!navigation)
     {
         return false;
     }
-    const int row = pageIds(*navigation).indexOf(pageId);
-    if (row < 0)
+    if (const int row = pageIds(*navigation).indexOf(pageId); row >= 0)
+    {
+        if (navigation->currentRow() == row)
+        {
+            navigation->itemClicked(navigation->item(row));
+        }
+        else
+        {
+            navigation->setCurrentRow(row);
+        }
+        return activeSection(window) == pageId;
+    }
+    if (pageId == "ranking" || pageId == "themes")
+    {
+        return goToPage(window, QStringLiteral("discovery"))
+            && selectDiscoveryTab(window, pageId == "ranking" ? 2 : 3);
+    }
+    const QHash<QString, QString> entries
+    {
+        {QStringLiteral("calendar"), QStringLiteral("profileOpenCalendar")},
+        {QStringLiteral("loans"), QStringLiteral("profileOpenLoans")},
+        {QStringLiteral("reservations"), QStringLiteral("profileOpenReservations")}
+    };
+    if (!entries.contains(pageId) || !goToPage(window, QStringLiteral("profile")))
     {
         return false;
     }
-    navigation->setCurrentRow(row);
-    return true;
+    auto *entry = window.findChild<QPushButton *>(entries.value(pageId));
+    if (!entry || !entry->isVisible())
+    {
+        return false;
+    }
+    entry->click();
+    return activeSection(window) == QStringLiteral("profile");
+}
+
+bool checkVisibleSearch(const QWidget &window)
+{
+    return visibleChild<QLineEdit>(window, QStringLiteral("globalSearchInput"))
+        && visibleChild<QPushButton>(window, QStringLiteral("globalSearchButton"))
+        && visibleChild<QPushButton>(window, QStringLiteral("globalAssistant"));
 }
 
 void chooseBook(QWidget &window, qint64 bookId)
@@ -193,13 +347,20 @@ void capture(QWidget &widget, const QString &name)
     QVERIFY(image.save(QDir(directory).filePath(name + QStringLiteral(".png"))));
 }
 
+bool reachedSize(const QWidget &window, const QSize &requested)
+{
+    const int tolerance = QGuiApplication::platformName() == QStringLiteral("cocoa") ? 1 : 0;
+    return qAbs(window.width() - requested.width()) <= tolerance
+        && qAbs(window.height() - requested.height()) <= tolerance;
+}
+
 void captureSizes(QWidget &window, const QString &pageName)
 {
     for (const QSize &size : {QSize(1440, 900), QSize(1200, 780), QSize(1024, 640)})
     {
         window.resize(size);
         QTest::qWait(20);
-        QCOMPARE(window.size(), size);
+        QVERIFY(reachedSize(window, size));
         capture(window, QStringLiteral("%1-%2x%3").arg(pageName).arg(size.width()).arg(size.height()));
     }
 }
@@ -283,7 +444,7 @@ private slots:
         window.resize(1440, 900);
         window.show();
         login(window, QStringLiteral("relay-reader-b"), QStringLiteral("relay-password-b"));
-        QTRY_VERIFY(window.findChild<QListWidget *>("roleNavigation"));
+        QTRY_VERIFY(visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
         QVERIFY(goToPage(window, QStringLiteral("loans")));
         auto *loans = window.findChild<QTableView *>("loanTable");
         QVERIFY(loans);
@@ -296,14 +457,101 @@ private slots:
     }
 };
 
+class ProfileRestartTest : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void readerIdentitySurvivesProcessRestart()
+    {
+        loadStyle();
+        TestDatabase db(qEnvironmentVariable("LIBRA_RESTART_PROFILE_DB"));
+        QVERIFY(db.connection.open());
+        LibraryWindow window(QFileInfo(db.connection.databaseName()).absolutePath());
+        window.resize(1440, 900);
+        window.show();
+        login(window, samplePassword, samplePassword);
+        QTRY_VERIFY(checkVisibleSearch(window));
+        QVERIFY(goToPage(window, QStringLiteral("profile")));
+        checkOverview(window, QStringLiteral("profileName"), profileNickname);
+        const auto *avatar = window.findChild<QLabel *>("profileAvatar");
+        QVERIFY(avatar);
+        QCOMPARE(centerPixel(avatar->pixmap()), profilePortraitColor);
+        checkOverview(window, QStringLiteral("profileTotalLoans"), qEnvironmentVariable("LIBRA_RESTART_PROFILE_TOTAL_LOANS"));
+    }
+};
+
+class DemoStartupTest : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void remindersPersistAcrossReconnect()
+    {
+        loadStyle();
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        {
+            LibraryWindow window(directory.path());
+            window.show();
+            const auto verifyHomepage = [&window]
+            {
+                login(window, samplePassword, samplePassword);
+                QTRY_VERIFY(isActionEnabled(window, QStringLiteral("readerReminderCount_0")));
+                const auto *demo = window.findChild<QLabel *>("readerDemoBadge");
+                QVERIFY(demo && demo->isVisible() && demo->text() == QStringLiteral("演示数据"));
+                for (int index = 0; index < 3; ++index)
+                {
+                    const auto name = QStringLiteral("readerReminderCount_%1").arg(index);
+                    const auto *count = window.centralWidget()->findChild<QPushButton *>(name);
+                    QVERIFY(count && count->isVisible());
+                    QVERIFY(count->text().endsWith(QStringLiteral("1")));
+                }
+            };
+            verifyHomepage();
+
+            QVERIFY(goToPage(window, QStringLiteral("profile")));
+            clickVisible(window, QStringLiteral("profileDiagnostics"));
+            clickVisible(window, QStringLiteral("connectionRetryWorkspace"));
+            QTRY_VERIFY(window.centralWidget()->findChild<QLineEdit *>(QStringLiteral("loginUsername")));
+            verifyHomepage();
+        }
+        QSqlDatabase::removeDatabase(QSqlDatabase::defaultConnection);
+    }
+};
+
 class WorkspaceTest : public QObject
 {
     Q_OBJECT
 
 private slots:
+    void init()
+    {
+        qunsetenv("QT_LIBRARY_AI_BASE_URL");
+        qunsetenv("QT_LIBRARY_AI_MODEL");
+        qunsetenv("QT_LIBRARY_AI_API_KEY");
+    }
+
     void initTestCase()
     {
         loadStyle();
+    }
+
+    void demoStartupAndReconnect()
+    {
+        QProcess process;
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.remove(QStringLiteral("QT_LIBRARY_CONFIG"));
+        environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QGuiApplication::platformName());
+        process.setProcessEnvironment(environment);
+        process.setProcessChannelMode(QProcess::MergedChannels);
+        process.start(QCoreApplication::applicationFilePath(),
+                      {QStringLiteral("--demo"), QStringLiteral("--verify-demo-startup")});
+        QVERIFY2(process.waitForStarted(), qPrintable(process.errorString()));
+        QVERIFY2(process.waitForFinished(30000), qPrintable(process.errorString()));
+        const auto output = process.readAll();
+        qInfo().noquote() << output.trimmed();
+        QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0, output.constData());
     }
 
     void favoriteProviderContract()
@@ -401,15 +649,19 @@ private slots:
         auto *error = window.findChild<QLabel *>("formErrorText");
         QVERIFY(error);
         QTRY_VERIFY(error->isVisible() && !error->text().isEmpty());
-        QVERIFY(!window.findChild<QListWidget *>("roleNavigation"));
+        QVERIFY(!visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
         QVERIFY(password->hasFocus());
         capture(window, QStringLiteral("登录-密码错误-1440x900"));
 
         login(window, QStringLiteral("admin"), QStringLiteral("admin"));
-        auto *navigation = window.findChild<QListWidget *>("roleNavigation");
-        QTRY_VERIFY(navigation = window.findChild<QListWidget *>("roleNavigation"));
+        auto *navigation = visibleChild<QListWidget>(window, QStringLiteral("roleNavigation"));
+        QTRY_VERIFY(navigation = visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
         QCOMPARE(pageIds(*navigation), (QStringList{"overview", "catalog", "loans", "readers"}));
         QCOMPARE(navigation->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("overview"));
+        auto *adminAvatar = visibleChild<QPushButton>(window, QStringLiteral("workspaceAvatar"));
+        QVERIFY(adminAvatar && adminAvatar->menu());
+        QCOMPARE(adminAvatar->menu()->actions().size(), 1);
+        QCOMPARE(adminAvatar->menu()->actions().front()->text(), QStringLiteral("重新连接"));
         checkOverview(window, QStringLiteral("overviewCollection"), QStringLiteral("26"));
         checkOverview(window, QStringLiteral("overviewOpenLoans"), QStringLiteral("2"));
         checkOverview(window, QStringLiteral("overviewActiveReaders"), QStringLiteral("2"));
@@ -444,12 +696,19 @@ private slots:
         logout(window);
         window.resize(1440, 900);
         login(window, samplePassword, samplePassword);
-        QTRY_VERIFY(navigation = window.findChild<QListWidget *>("roleNavigation"));
-        QCOMPARE(pageIds(*navigation), (QStringList{"discovery", "ranking", "assistant", "loans", "reservations", "profile"}));
-        QCOMPARE(navigation->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("discovery"));
+        QTRY_VERIFY(navigation = visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
+        QCOMPARE(pageIds(*navigation), (QStringList{"home", "discovery", "shelf", "profile"}));
+        const QStringList titles{"读者首页", "图书发现", "我的书架", "个人信息"};
+        for (int row = 0; row < titles.size(); ++row)
+        {
+            QCOMPARE(navigation->item(row)->text(), titles.at(row));
+        }
+        QTRY_VERIFY(checkVisibleSearch(window));
+        QCOMPARE(navigation->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("home"));
         QVERIFY(!window.findChild<QWidget *>("adminOverview"));
         QVERIFY(!window.findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(hidden)));
 
+        QVERIFY(goToPage(window, QStringLiteral("discovery")));
         auto *home = window.findChild<QWidget *>("discoveryHome");
         QTRY_VERIFY(home && home->isVisible());
         captureSizes(window, QStringLiteral("旧馆藏兼容-发现"));
@@ -463,7 +722,7 @@ private slots:
         clickVisible(window, QStringLiteral("readerBack"));
         QTRY_VERIFY(home->isVisible());
 
-        clickVisible(window, QStringLiteral("openAllBooks"));
+        QVERIFY(selectDiscoveryTab(window, 1));
         auto *category = window.findChild<QComboBox *>("categoryFilter");
         auto *sort = window.findChild<QComboBox *>("discoverySort");
         auto *list = window.findChild<QWidget *>("readerBooks");
@@ -477,17 +736,15 @@ private slots:
         chooseBook(window, space);
         clickVisible(window, QStringLiteral("readerBack"));
         QCOMPARE(category->currentIndex(), literature);
-        clickVisible(window, QStringLiteral("readerBack"));
-        clickVisible(window, QStringLiteral("openReaderSearch"));
-        auto *keyword = window.findChild<QLineEdit *>("searchKeyword");
-        QTRY_VERIFY(keyword && keyword->isVisible() && window.focusWidget() == keyword);
+        auto *keyword = window.findChild<QLineEdit *>("globalSearchInput");
+        QVERIFY(keyword && keyword->isVisible());
         keyword->setText(QStringLiteral("没有匹配的验收词"));
         QTest::keyClick(keyword, Qt::Key_Return);
         auto *empty = window.findChild<QLabel *>("emptyState");
         QTRY_VERIFY(empty && empty->isVisible() && empty->text().contains(QStringLiteral("未找到")));
         capture(window, QStringLiteral("搜索无结果-1024x640"));
         clickVisible(window, QStringLiteral("clearSearch"));
-        QVERIFY(keyword->text().isEmpty());
+        QTRY_VERIFY(keyword->text().isEmpty());
         QVERIFY(goToPage(window, QStringLiteral("profile")));
         auto *profile = window.findChild<QWidget *>("readerProfilePage");
         QVERIFY(profile && profile->isVisible());
@@ -504,7 +761,7 @@ private slots:
         QVector<ReaderCatalog::Book> books;
         ReaderCatalog::Library library(db.connection);
         checkSuccess(library.list({}, books));
-        QVERIFY(books.size() >= 49 && books.size() <= 51);
+        QCOMPARE(books.size(), 55);
         checkSuccess(library.search(QStringLiteral("三体"), books));
         QCOMPARE(books.size(), 1);
         const auto book = books.first();
@@ -515,7 +772,8 @@ private slots:
         window.show();
         window.activateWindow();
         login(window, samplePassword, samplePassword);
-        QTRY_VERIFY(window.findChild<QListWidget *>("roleNavigation"));
+        QTRY_VERIFY(visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
+        QVERIFY(goToPage(window, QStringLiteral("discovery")));
         auto *home = window.findChild<QWidget *>("discoveryHome");
         QTRY_VERIFY(home && home->isVisible());
         const auto *featured = home->findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(book.id));
@@ -524,11 +782,11 @@ private slots:
         capture(window, QStringLiteral("01-图书发现-1440x900"));
         window.resize(1280, 800);
         QTest::qWait(20);
-        QCOMPARE(window.size(), QSize(1280, 800));
+        QVERIFY(reachedSize(window, QSize(1280, 800)));
         capture(window, QStringLiteral("02-图书发现-1280x800"));
         window.resize(1024, 768);
         QTest::qWait(20);
-        QCOMPARE(window.size(), QSize(1024, 768));
+        QVERIFY(reachedSize(window, QSize(1024, 768)));
         capture(window, QStringLiteral("03-图书发现-1024x768"));
         window.resize(1440, 900);
 
@@ -560,55 +818,70 @@ private slots:
         QCOMPARE(detail->property("bookId").toLongLong(), book.id);
         clickVisible(window, QStringLiteral("readerBack"));
 
-        clickVisible(window, QStringLiteral("openAllBooks"));
+        QVERIFY(selectDiscoveryTab(window, 1));
         capture(window, QStringLiteral("07-全部馆藏"));
-        clickVisible(window, QStringLiteral("readerBack"));
-        clickVisible(window, QStringLiteral("openReaderSearch"));
-        auto *keyword = window.findChild<QLineEdit *>("searchKeyword");
-        QTRY_VERIFY(keyword && keyword->hasFocus());
-        QTest::keyClick(keyword, Qt::Key_Escape);
-        QTRY_VERIFY(home->isVisible());
-        clickVisible(window, QStringLiteral("openReaderSearch"));
+        auto *keyword = window.findChild<QLineEdit *>("globalSearchInput");
+        QVERIFY(keyword && keyword->isVisible());
         keyword->setText(QStringLiteral("978-7-5366-9293-0"));
         QTest::keyClick(keyword, Qt::Key_Return);
         chooseBook(window, book.id);
         QCOMPARE(detail->property("bookId").toLongLong(), book.id);
         clickVisible(window, QStringLiteral("readerBack"));
         QCOMPARE(keyword->text(), QStringLiteral("978-7-5366-9293-0"));
-        keyword->setText(QStringLiteral("人工智能"));
+        keyword->setText(book.author);
         QTest::keyClick(keyword, Qt::Key_Return);
-        capture(window, QStringLiteral("08-馆藏搜索"));
-        keyword->setText(QStringLiteral("想找人工智能入门书"));
-        clickVisible(window, QStringLiteral("naturalSearch"));
-        QTRY_VERIFY(window.findChild<QLabel *>("emptyState")->text().contains(QStringLiteral("本地")));
+        chooseBook(window, book.id);
+        QCOMPARE(detail->property("bookId").toLongLong(), book.id);
+        clickVisible(window, QStringLiteral("readerBack"));
+
+        keyword->setText(book.title);
+        clickVisible(window, QStringLiteral("globalSearchButton"));
         auto *searchPane = window.findChild<QWidget *>("readerSearch");
         QVERIFY(searchPane && searchPane->isVisible());
-        const auto searchButtons = searchPane->findChildren<QPushButton *>();
-        QVERIFY(std::any_of(searchButtons.cbegin(), searchButtons.cend(), [](QPushButton *button)
-        {
-            return button->objectName().startsWith(QStringLiteral("discoveryBook_"));
-        }));
+        QVERIFY(visibleChild<QCheckBox>(*searchPane, QStringLiteral("searchAvailableOnly")));
+        QVERIFY(!visibleChild<QLineEdit>(*searchPane, QStringLiteral("titleFilter")));
+        clickVisible(*searchPane, QStringLiteral("toggleSearchFilters"));
+        QVERIFY(visibleChild<QLineEdit>(*searchPane, QStringLiteral("titleFilter")));
+        clickVisible(*searchPane, QStringLiteral("toggleSearchFilters"));
+        capture(window, QStringLiteral("VNext-09-检索结果"));
+        chooseBook(window, book.id);
+        QCOMPARE(detail->property("bookId").toLongLong(), book.id);
+        clickVisible(window, QStringLiteral("readerBack"));
 
         QVERIFY(goToPage(window, QStringLiteral("ranking")));
-        auto *range = window.findChild<QComboBox *>("rankingPeriod");
+        auto *range = window.findChild<QTabBar *>("rankingPeriodTabs");
         QVERIFY(range && range->isVisible());
-        capture(window, QStringLiteral("09-本周榜单"));
+        capture(window, QStringLiteral("VNext-02-图书发现与借阅榜单"));
         range->setCurrentIndex(2);
         clickVisible(window, QStringLiteral("rankingBook_%1").arg(book.id));
         QCOMPARE(detail->property("bookId").toLongLong(), book.id);
         clickVisible(window, QStringLiteral("readerBack"));
         QVERIFY(range->isVisible() && range->currentIndex() == 2);
+        QCOMPARE(activeSection(window), QStringLiteral("discovery"));
 
-        QVERIFY(goToPage(window, QStringLiteral("assistant")));
+        keyword->setText(QStringLiteral("推荐《三体》这类科幻小说"));
+        QTest::keyClick(keyword, Qt::Key_Return);
         auto *input = window.findChild<QLineEdit *>("assistantInput");
         QVERIFY(input && input->isVisible());
-        capture(window, QStringLiteral("10-AI馆长-入口"));
-        input->setText(QStringLiteral("《三体》当前可借吗？"));
-        QTest::keyClick(input, Qt::Key_Return);
+        auto *assistant = window.findChild<QWidget *>("readerAssistant");
+        QVERIFY(assistant && assistant->isVisible());
+        const auto recommendationForBook = [assistant, book]() -> QPushButton *
+        {
+            for (auto *card : assistant->findChildren<QPushButton *>("assistantBook"))
+            {
+                if (card->property("bookId").toLongLong() == book.id)
+                {
+                    return card;
+                }
+            }
+            return nullptr;
+        };
         QPushButton *recommendation = nullptr;
-        QTRY_VERIFY((recommendation = window.findChild<QPushButton *>("assistantBook")));
-        QCOMPARE(recommendation->property("bookId").toLongLong(), book.id);
-        capture(window, QStringLiteral("11-AI馆长-馆藏结果"));
+        QTRY_VERIFY((recommendation = recommendationForBook()));
+        const auto *answer = assistant->findChild<QLabel *>("assistantAnswer");
+        QVERIFY(answer && answer->text().contains(QStringLiteral("AI 服务暂不可用")));
+        QCOMPARE(activeSection(window), QStringLiteral("discovery"));
+        capture(window, QStringLiteral("VNext-10-AI馆长与馆藏回退"));
         recommendation->click();
         QCOMPARE(detail->property("bookId").toLongLong(), book.id);
 
@@ -634,6 +907,570 @@ private slots:
         QCOMPARE(books[0].borrowCount, book.borrowCount + 1);
     }
 
+    void member4ReaderHomeShelfCalendarAndThemes()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        TestDatabase db(directory.filePath(QStringLiteral("member4.db")));
+        QVERIFY(db.connection.open());
+        checkSuccess(initializeLocalSchema(db.connection));
+        checkSuccess(ReaderCatalog::seedDemoCatalog(db.connection, ReaderCatalog::seedPath));
+        checkSuccess(seedDemoReaderEvents(db.connection));
+        addReaderB(db.connection);
+
+        LibraryWindow window(directory.path());
+        window.resize(1440, 900);
+        window.show();
+        login(window, samplePassword, samplePassword);
+        QTRY_VERIFY(window.findChild<QWidget *>("readerHome")
+                    && window.findChild<QWidget *>("readerHome")->isVisible());
+        const auto reader = Accounts::login(db.connection, samplePassword, samplePassword);
+        QVERIFY(reader.session);
+        QVector<ReaderEvents::Event> events;
+        checkSuccess(ReaderEvents::queryReminders(db.connection, *reader.session, events));
+        QCOMPARE(events.size(), 3);
+        const auto upcoming = events.last();
+        const auto pickup = events.at(1);
+        QCOMPARE(upcoming.kind, ReaderEvents::Kind::Due);
+        QCOMPARE(pickup.kind, ReaderEvents::Kind::Pickup);
+        for (int index = 0; index < 3; ++index)
+        {
+            const auto *count = window.findChild<QPushButton *>(QStringLiteral("readerReminderCount_%1").arg(index));
+            const QString diagnostic = QStringLiteral("index %1: %2, visible %3, feedback %4").arg(index)
+                .arg(count ? count->text() : QStringLiteral("missing"))
+                .arg(count && count->isVisible())
+                .arg(window.findChild<QLabel *>("readerReminderStatus")->text());
+            QVERIFY2(count && count->isVisible() && count->text().endsWith(QStringLiteral("1")), qPrintable(diagnostic));
+        }
+        capture(window, QStringLiteral("VNext-01-读者首页"));
+
+        QVERIFY(goToPage(window, QStringLiteral("calendar")));
+        auto *calendarPage = window.findChild<QWidget *>("readerBorrowCalendar");
+        QVERIFY(calendarPage && calendarPage->isVisible());
+        auto *calendar = calendarPage->findChild<QCalendarWidget *>("borrowMonthView");
+        QVERIFY(calendar && calendar->isVisible());
+        calendar->setSelectedDate(pickup.date);
+        auto *day = window.findChild<QLabel *>("calendarDaySummary");
+        QVERIFY(day && day->text().contains(QStringLiteral("1 项")));
+        capture(window, QStringLiteral("VNext-06-借阅日历"));
+        clickVisible(window, QStringLiteral("readerEventOpen_1_%1").arg(pickup.recordId));
+        auto *reservations = window.findChild<QTableView *>("reservationsTable");
+        QVERIFY(reservations && reservations->isVisible());
+        QCOMPARE(reservations->selectionModel()->selectedRows().first().data(Qt::UserRole).toLongLong(), pickup.recordId);
+        clickVisible(window, QStringLiteral("reservationCollect"));
+        QVERIFY(goToPage(window, QStringLiteral("home")));
+        QVERIFY(window.findChild<QPushButton *>("readerReminderCount_1")->text().endsWith(QStringLiteral("0")));
+
+        clickVisible(window, QStringLiteral("readerEventOpen_2_%1").arg(upcoming.recordId));
+        auto *loans = window.findChild<QTableView *>("loanTable");
+        QVERIFY(loans && loans->isVisible());
+        QCOMPARE(loans->selectionModel()->selectedRows().first().data(Qt::UserRole).toLongLong(), upcoming.recordId);
+        confirmNextDialog();
+        clickVisible(window, QStringLiteral("renewLoan"));
+        QVERIFY(goToPage(window, QStringLiteral("calendar")));
+        calendar->setSelectedDate(upcoming.date);
+        QVERIFY(!calendarPage->findChild<QPushButton *>(QStringLiteral("readerEventOpen_2_%1").arg(upcoming.recordId)));
+        calendar->setSelectedDate(upcoming.date.addDays(14));
+        QTRY_VERIFY(calendarPage->findChild<QPushButton *>(QStringLiteral("readerEventOpen_2_%1").arg(upcoming.recordId)));
+
+        QVERIFY(goToPage(window, QStringLiteral("discovery")));
+        chooseBook(window, upcoming.bookId);
+        clickVisible(window, QStringLiteral("favoriteBook"));
+        QCOMPARE(window.findChild<QPushButton *>("favoriteBook")->text(), QStringLiteral("移出书架"));
+        QVERIFY(goToPage(window, QStringLiteral("home")));
+        QVERIFY(goToPage(window, QStringLiteral("shelf")));
+        auto *shelf = window.findChild<QWidget *>("readerBookshelf");
+        QVERIFY(shelf && shelf->isVisible());
+        capture(window, QStringLiteral("VNext-03-我的书架"));
+        clickVisible(window, QStringLiteral("shelfBook_%1").arg(upcoming.bookId));
+        QCOMPARE(window.findChild<QWidget *>("bookDetail")->property("bookId").toLongLong(), upcoming.bookId);
+        clickVisible(window, QStringLiteral("readerBack"));
+        QVERIFY(shelf->isVisible());
+        clickVisible(window, QStringLiteral("removeFavorite_%1").arg(upcoming.bookId));
+        QVERIFY(window.findChild<QPushButton *>("exploreFromBookshelf")->isVisible());
+        clickVisible(window, QStringLiteral("exploreFromBookshelf"));
+        chooseBook(window, upcoming.bookId);
+        QCOMPARE(window.findChild<QPushButton *>("favoriteBook")->text(), QStringLiteral("加入书架"));
+        clickVisible(window, QStringLiteral("favoriteBook"));
+
+        QVERIFY(goToPage(window, QStringLiteral("home")));
+        QVERIFY(goToPage(window, QStringLiteral("themes")));
+        auto *topics = window.findChild<QWidget *>("themeSelection");
+        QVERIFY(topics && topics->isVisible());
+        capture(window, QStringLiteral("成员4-04-主题分类"));
+        for (const auto &topic : {QStringLiteral("cpp"), QStringLiteral("scienceFiction"), QStringLiteral("history")})
+        {
+            clickVisible(window, QStringLiteral("readerTopic_%1").arg(topic));
+            const auto *status = window.findChild<QLabel *>("themeStatus");
+            QTRY_VERIFY(status && status->isVisible() && status->text().contains(QStringLiteral("本地匹配")));
+            auto *cards = window.findChild<QWidget *>("themeCards");
+            QVERIFY(cards);
+            QPushButton *firstBook = nullptr;
+            for (auto *candidate : cards->findChildren<QPushButton *>())
+            {
+                if (candidate->objectName().startsWith(QStringLiteral("themeBook_")))
+                {
+                    firstBook = candidate;
+                    break;
+                }
+            }
+            QVERIFY(firstBook);
+            const qint64 bookId = firstBook->property("bookId").toLongLong();
+            QVERIFY(bookId > 0);
+            QVERIFY(cards->findChild<QLabel *>(QStringLiteral("themeReason_%1").arg(bookId)));
+            QVERIFY(cards->findChild<QLabel *>(QStringLiteral("themeStock_%1").arg(bookId)));
+            if (topic == QStringLiteral("cpp"))
+            {
+                capture(window, QStringLiteral("成员4-05-C++书单-本地匹配"));
+                window.resize(1024, 640);
+                capture(window, QStringLiteral("成员4-06-C++书单-1024x640"));
+                QVERIFY(reachedSize(window, QSize(1024, 640)));
+                firstBook->click();
+                QCOMPARE(window.findChild<QWidget *>("bookDetail")->property("bookId").toLongLong(), bookId);
+                clickVisible(window, QStringLiteral("readerBack"));
+                QVERIFY(status->isVisible());
+                const auto stockName = QStringLiteral("themeStock_%1").arg(pickup.bookId);
+                const auto *before = cards->findChild<QLabel *>(stockName);
+                QVERIFY(before && before->text() == QStringLiteral("暂无可借"));
+                QVector<Circulation::LoanRecord> activeLoans;
+                checkSuccess(Circulation::listLoans(db.connection, *reader.session, activeLoans));
+                const auto collected = std::find_if(activeLoans.cbegin(), activeLoans.cend(), [&pickup](const auto &loan)
+                {
+                    return loan.title == pickup.title && !loan.returnedAt.isValid();
+                });
+                QVERIFY(collected != activeLoans.cend());
+                checkSuccess(Circulation::returnLoan(db.connection, *reader.session, collected->id));
+                clickVisible(window, QStringLiteral("themeRefresh"));
+                const auto *after = cards->findChild<QLabel *>(stockName);
+                QVERIFY(after && after->text() == QStringLiteral("当前可借"));
+                window.resize(1440, 900);
+            }
+            clickVisible(window, QStringLiteral("themeBack"));
+        }
+
+        logout(window);
+        login(window, QStringLiteral("relay-reader-b"), QStringLiteral("relay-password-b"));
+        QTRY_VERIFY(window.findChild<QWidget *>("readerHome")
+                    && window.findChild<QWidget *>("readerHome")->isVisible());
+        const auto *status = window.findChild<QLabel *>("readerReminderStatus");
+        QVERIFY(status && (!status->isVisible() || status->text().contains(QStringLiteral("暂无"))));
+        QVERIFY(goToPage(window, QStringLiteral("shelf")));
+        QVERIFY(window.findChild<QPushButton *>("exploreFromBookshelf")->isVisible());
+        logout(window);
+        login(window, samplePassword, samplePassword);
+        QTRY_VERIFY(window.findChild<QWidget *>("readerHome")
+                    && window.findChild<QWidget *>("readerHome")->isVisible());
+        QVERIFY(goToPage(window, QStringLiteral("shelf")));
+        QTRY_VERIFY(isActionEnabled(window, QStringLiteral("shelfBook_%1").arg(upcoming.bookId)));
+    }
+
+    void globalSearchFailureAndConcurrentSubmission()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        TestDatabase db(directory.filePath(QStringLiteral("global-search.db")));
+        QVERIFY(db.connection.open());
+        checkSuccess(initializeLocalSchema(db.connection));
+        checkSuccess(ReaderCatalog::seedDemoCatalog(db.connection, ReaderCatalog::seedPath));
+
+        QTcpServer endpoint;
+        QVERIFY(endpoint.listen(QHostAddress::LocalHost));
+        qputenv("QT_LIBRARY_AI_BASE_URL", "http://127.0.0.1:" + QByteArray::number(endpoint.serverPort()) + "/v1/");
+        qputenv("QT_LIBRARY_AI_MODEL", "workspace-test");
+        qputenv("QT_LIBRARY_AI_API_KEY", "workspace-fixture-token");
+        const QJsonObject intent{
+            {QStringLiteral("keywords"), QJsonArray{QStringLiteral("三体")}},
+            {QStringLiteral("categories"), QJsonArray{}},
+            {QStringLiteral("tags"), QJsonArray{}},
+            {QStringLiteral("available_only"), false},
+            {QStringLiteral("limit"), 1}
+        };
+        const QJsonObject themes{{QStringLiteral("recommendations"), QJsonArray{}}};
+        const auto responseBody = [](const QJsonObject &value)
+        {
+            const auto content = QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact));
+            const QJsonObject message{{QStringLiteral("content"), content}};
+            const QJsonObject choice{{QStringLiteral("message"), message}};
+            const QJsonObject response{{QStringLiteral("choices"), QJsonArray{choice}}};
+            return QJsonDocument(response).toJson(QJsonDocument::Compact);
+        };
+        int requests = 0;
+        connect(&endpoint, &QTcpServer::newConnection, &endpoint, [&endpoint, &requests, intent, themes, responseBody]
+        {
+            auto *socket = endpoint.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&requests, socket, intent, themes, responseBody]
+            {
+                if (socket->readAll().isEmpty() || socket->property("counted").toBool())
+                {
+                    return;
+                }
+                ++requests;
+                socket->setProperty("counted", true);
+                const auto requestNumber = requests;
+                QTimer::singleShot(350, socket, [socket, requestNumber, intent, themes, responseBody]
+                {
+                    QByteArray response = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+                    if (requestNumber > 1)
+                    {
+                        const auto body = responseBody(requestNumber == 2 ? intent : themes);
+                        response = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "
+                            + QByteArray::number(body.size()) + "\r\n\r\n" + body;
+                    }
+                    socket->write(response);
+                    socket->disconnectFromHost();
+                });
+            });
+        });
+
+        LibraryWindow window(directory.path());
+        window.resize(1440, 900);
+        window.show();
+        login(window, samplePassword, samplePassword);
+        QTRY_VERIFY(checkVisibleSearch(window));
+        auto *keyword = window.findChild<QLineEdit *>("globalSearchInput");
+        auto *search = window.findChild<QPushButton *>("globalSearchButton");
+        QVERIFY(keyword && search);
+        keyword->setText(QStringLiteral("   "));
+        QTest::keyClick(keyword, Qt::Key_Return);
+        QVERIFY(window.findChild<QWidget *>("readerHome")->isVisible());
+        QCOMPARE(requests, 0);
+
+        const QString question = QStringLiteral("请推荐三体这类科幻小说");
+        keyword->setText(question);
+        QTest::keyClick(keyword, Qt::Key_Return);
+        for (int attempt = 0; attempt < 4; ++attempt)
+        {
+            QTest::keyClick(keyword, Qt::Key_Return);
+            search->click();
+        }
+        QTRY_COMPARE(requests, 1);
+        auto *assistant = window.findChild<QWidget *>("readerAssistant");
+        QVERIFY(assistant && assistant->isVisible());
+        QCOMPARE(assistant->findChildren<QWidget *>("assistantQuestion").size(), 1);
+        QVERIFY(goToPage(window, QStringLiteral("shelf")));
+        QVERIFY(window.findChild<QWidget *>("readerBookshelf")->isVisible());
+        QTRY_VERIFY(assistant->findChild<QLabel *>("assistantAnswer")->text().contains(QStringLiteral("AI 服务暂不可用")));
+        QCOMPARE(requests, 1);
+        QCOMPARE(activeSection(window), QStringLiteral("shelf"));
+        auto *shelf = window.findChild<QWidget *>("readerBookshelf");
+        QVERIFY(shelf && shelf->isVisible());
+        clickVisible(window, QStringLiteral("globalAssistant"));
+        QVERIFY(assistant->isVisible());
+        QCOMPARE(assistant->findChildren<QWidget *>("assistantQuestion").size(), 1);
+        clickVisible(window, QStringLiteral("assistantLocalSearch"));
+        auto *catalog = window.findChild<QWidget *>("readerSearch");
+        QTRY_VERIFY(catalog && catalog->isVisible());
+        QCOMPARE(keyword->text(), question);
+
+        db.connection.close();
+        keyword->setText(QStringLiteral("三体"));
+        QTest::keyClick(keyword, Qt::Key_Return);
+        QTRY_VERIFY(isActionEnabled(window, QStringLiteral("retryReaderSearch")));
+        QVERIFY(db.connection.open());
+        clickVisible(window, QStringLiteral("retryReaderSearch"));
+        auto *summary = catalog->findChild<QLabel *>("searchSummary");
+        QTRY_VERIFY(summary && summary->isVisible() && summary->text().contains(QStringLiteral("三体")));
+
+        keyword->setText(QStringLiteral("完全不存在的验收检索词"));
+        QTest::keyClick(keyword, Qt::Key_Return);
+        QTRY_VERIFY(catalog->findChild<QLabel *>("emptyState")->text().contains(QStringLiteral("未找到")));
+        keyword->setText(QStringLiteral("三体"));
+        QTest::keyClick(keyword, Qt::Key_Return);
+        QTRY_VERIFY(summary->text().contains(QStringLiteral("三体")));
+        QVERIFY(!catalog->findChild<QLabel *>("emptyState")->isVisible());
+        QCOMPARE(requests, 1);
+
+        keyword->setText(QStringLiteral("有哪些介绍三体故事的书？"));
+        QTest::keyClick(keyword, Qt::Key_Return);
+        QTRY_COMPARE(requests, 3);
+        const auto modelAnswer = [assistant]
+        {
+            const auto answers = assistant->findChildren<QLabel *>("assistantAnswer");
+            return answers.isEmpty() ? QString{} : answers.last()->text();
+        };
+        QTRY_VERIFY(modelAnswer().startsWith(QStringLiteral("从馆藏中找到")));
+        QVERIFY(assistant->findChild<QPushButton *>("assistantBook"));
+    }
+
+    void readerIdentityEditAndRestart()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString databasePath = directory.filePath(QStringLiteral("profile-persistence.db"));
+        const QString avatarPath = directory.filePath(QStringLiteral("avatar.png"));
+        const QString damagedPath = directory.filePath(QStringLiteral("invalid.png"));
+        const QString largePath = directory.filePath(QStringLiteral("large.png"));
+        QImage portrait(320, 240, QImage::Format_RGB32);
+        portrait.fill(profilePortraitColor);
+        QVERIFY(portrait.save(avatarPath));
+        QFile damaged(damagedPath);
+        QVERIFY(damaged.open(QIODevice::WriteOnly));
+        QCOMPARE(damaged.write("invalid"), qint64(7));
+        damaged.close();
+        QFile large(largePath);
+        QVERIFY(large.open(QIODevice::WriteOnly));
+        QVERIFY(large.resize((5 * 1024 * 1024) + 1));
+        large.close();
+
+        QString totalLoans;
+        {
+            TestDatabase db(databasePath);
+            QVERIFY(db.connection.open());
+            checkSuccess(initializeLocalSchema(db.connection));
+            checkSuccess(ReaderCatalog::seedDemoCatalog(db.connection, ReaderCatalog::seedPath));
+            checkSuccess(seedDemoReaderEvents(db.connection));
+            addReaderB(db.connection);
+            const auto original = Accounts::login(db.connection, samplePassword, samplePassword);
+            QVERIFY(original.session);
+
+            LibraryWindow window(directory.path());
+            window.resize(1440, 900);
+            window.show();
+            login(window, samplePassword, samplePassword);
+            clickVisible(window, QStringLiteral("readerAccountButton"));
+            QCOMPARE(activeSection(window), QStringLiteral("profile"));
+            checkOverview(window, QStringLiteral("profileName"), original.session->displayName);
+            auto *initialLoans = window.findChild<QLabel *>("profileTotalLoans");
+            QVERIFY(initialLoans);
+            totalLoans = initialLoans->text();
+            QVERIFY(totalLoans.toInt() >= 2);
+
+            editProfile(window, [&](QDialog &editor)
+            {
+                auto *nickname = editor.findChild<QLineEdit *>("profileNicknameInput");
+                auto *preview = editor.findChild<QLabel *>("profileAvatarPreview");
+                auto *feedback = editor.findChild<QLabel *>("profileEditError");
+                QVERIFY(nickname && preview && feedback);
+                QCOMPARE(nickname->text(), original.session->displayName);
+                const QColor defaultAvatar = centerPixel(preview->pixmap());
+
+                nickname->setText(QStringLiteral("  "));
+                clickVisible(editor, QStringLiteral("profileSave"));
+                QVERIFY(feedback->isVisible() && feedback->text().contains(QStringLiteral("昵称")));
+
+                selectAvatar(editor, damagedPath);
+                QVERIFY(feedback->isVisible() && !feedback->text().isEmpty());
+                QCOMPARE(centerPixel(preview->pixmap()), defaultAvatar);
+                selectAvatar(editor, largePath);
+                QVERIFY(feedback->isVisible() && feedback->text().contains(QStringLiteral("5 MiB")));
+                QCOMPARE(centerPixel(preview->pixmap()), defaultAvatar);
+
+                selectAvatar(editor, avatarPath);
+                QVERIFY(!feedback->isVisible());
+                QCOMPARE(centerPixel(preview->pixmap()), profilePortraitColor);
+                nickname->setText(profileNickname);
+                db.connection.close();
+                clickVisible(editor, QStringLiteral("profileSave"));
+                const QString failure = feedback->text();
+                const bool recovered = db.connection.open();
+                QVERIFY(recovered);
+                QVERIFY(feedback->isVisible() && !failure.isEmpty());
+                QCOMPARE(nickname->text(), profileNickname);
+                checkOverview(window, QStringLiteral("profileName"), original.session->displayName);
+                discardProfileChanges(editor);
+                QVERIFY(!editor.isVisible());
+            });
+            checkOverview(window, QStringLiteral("profileName"), original.session->displayName);
+            QVERIFY(centerPixel(window.findChild<QLabel *>("profileAvatar")->pixmap()) != profilePortraitColor);
+            editProfile(window, [&](QDialog &editor)
+            {
+                auto *nickname = editor.findChild<QLineEdit *>("profileNicknameInput");
+                auto *preview = editor.findChild<QLabel *>("profileAvatarPreview");
+                QVERIFY(nickname && preview);
+                nickname->setText(profileNickname);
+                selectAvatar(editor, avatarPath);
+                QCOMPARE(centerPixel(preview->pixmap()), profilePortraitColor);
+                capture(editor, QStringLiteral("VNext-05-编辑资料"));
+                clickVisible(editor, QStringLiteral("profileSave"));
+                QCOMPARE(editor.result(), static_cast<int>(QDialog::Accepted));
+            });
+            checkOverview(window, QStringLiteral("profileName"), profileNickname);
+            checkOverview(window, QStringLiteral("signedInAccount"), profileNickname);
+            const auto *account = window.findChild<QPushButton *>("readerAccountButton");
+            QVERIFY(account);
+            QCOMPARE(centerPixel(account->icon().pixmap(account->iconSize())), profilePortraitColor);
+            QVERIFY(goToPage(window, QStringLiteral("home")));
+            const auto *greeting = window.findChild<QLabel *>("homeGreeting");
+            QVERIFY(greeting && greeting->text().contains(profileNickname));
+            QVERIFY(QFile::remove(avatarPath));
+            const auto unchanged = Accounts::login(db.connection, samplePassword, samplePassword);
+            QVERIFY(unchanged.session);
+            QCOMPARE(unchanged.session->readerId, original.session->readerId);
+            QCOMPARE(unchanged.session->userId, original.session->userId);
+
+            logout(window);
+            login(window, QStringLiteral("relay-reader-b"), QStringLiteral("relay-password-b"));
+            QTRY_VERIFY(checkVisibleSearch(window));
+            QVERIFY(goToPage(window, QStringLiteral("profile")));
+            checkOverview(window, QStringLiteral("profileName"), QStringLiteral("验收读者乙"));
+            checkOverview(window, QStringLiteral("profileTotalLoans"), QStringLiteral("0"));
+            QVERIFY(centerPixel(window.findChild<QLabel *>("profileAvatar")->pixmap()) != profilePortraitColor);
+            logout(window);
+            login(window, samplePassword, samplePassword);
+            QTRY_VERIFY(checkVisibleSearch(window));
+            QVERIFY(goToPage(window, QStringLiteral("profile")));
+            checkOverview(window, QStringLiteral("profileName"), profileNickname);
+            QCOMPARE(centerPixel(window.findChild<QLabel *>("profileAvatar")->pixmap()), profilePortraitColor);
+        }
+
+        QProcess restart;
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("LIBRA_RESTART_PROFILE_DB"), databasePath);
+        environment.insert(QStringLiteral("LIBRA_RESTART_PROFILE_TOTAL_LOANS"), totalLoans);
+        environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QGuiApplication::platformName());
+        restart.setProcessEnvironment(environment);
+        restart.setProcessChannelMode(QProcess::MergedChannels);
+        restart.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--verify-profile-restart")});
+        QVERIFY2(restart.waitForStarted(), qPrintable(restart.errorString()));
+        QVERIFY2(restart.waitForFinished(20000), qPrintable(restart.errorString()));
+        const auto output = restart.readAll();
+        qInfo().noquote() << output.trimmed();
+        QVERIFY2(restart.exitStatus() == QProcess::NormalExit && restart.exitCode() == 0, output.constData());
+    }
+
+    void readerProfileNavigationAndResponsiveLayout()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        TestDatabase db(directory.filePath(QStringLiteral("redesign-profile.db")));
+        QVERIFY(db.connection.open());
+        checkSuccess(initializeLocalSchema(db.connection));
+        checkSuccess(ReaderCatalog::seedDemoCatalog(db.connection, ReaderCatalog::seedPath));
+        checkSuccess(seedDemoReaderEvents(db.connection));
+        addReaderB(db.connection);
+
+        LibraryWindow window(directory.path());
+        window.resize(1440, 900);
+        window.show();
+        login(window, samplePassword, samplePassword);
+        QTRY_VERIFY(checkVisibleSearch(window));
+        auto *home = window.findChild<QWidget *>("readerHome");
+        QVERIFY(home && home->isVisible());
+        for (const QString &oldEntry : {QStringLiteral("openBookshelf"), QStringLiteral("openBorrowCalendar"), QStringLiteral("openThemeLists")})
+        {
+            QVERIFY(!home->findChild<QPushButton *>(oldEntry));
+        }
+        auto *homeScroll = qobject_cast<QScrollArea *>(home);
+        QVERIFY(homeScroll);
+        window.activateWindow();
+        const auto headerPosition = window.findChild<QLineEdit *>("globalSearchInput")->mapTo(&window, QPoint{});
+        clickVisible(window, QStringLiteral("browseTodayRecommendations"));
+        auto *recommendations = home->findChild<QWidget *>("homeRecommendations");
+        QVERIFY(recommendations && recommendations->isVisible());
+        QPushButton *recommendedBook = nullptr;
+        for (auto *card : recommendations->findChildren<QPushButton *>())
+        {
+            if (card->objectName().startsWith(QStringLiteral("homeBook_")))
+            {
+                recommendedBook = card;
+                break;
+            }
+        }
+        QVERIFY(recommendedBook);
+        QTRY_VERIFY(recommendedBook->hasFocus() || homeScroll->verticalScrollBar()->value() > 0);
+        QVERIFY(homeScroll->verticalScrollBar()->maximum() > 0);
+        homeScroll->verticalScrollBar()->setValue(homeScroll->verticalScrollBar()->maximum());
+        QVERIFY(homeScroll->verticalScrollBar()->value() > 0);
+        QCOMPARE(window.findChild<QLineEdit *>("globalSearchInput")->mapTo(&window, QPoint{}), headerPosition);
+        const auto recommendationId = recommendedBook->objectName().mid(9).toLongLong();
+        QVERIFY(recommendationId > 0);
+        recommendedBook->click();
+        auto *detail = window.findChild<QWidget *>("bookDetail");
+        QVERIFY(detail && detail->isVisible());
+        QCOMPARE(detail->property("bookId").toLongLong(), recommendationId);
+        clickVisible(window, QStringLiteral("readerBack"));
+        QVERIFY(home->isVisible());
+        QCOMPARE(activeSection(window), QStringLiteral("home"));
+
+        const QList<QPair<QString, QString>> pages
+        {
+            {QStringLiteral("home"), QStringLiteral("readerHome")},
+            {QStringLiteral("discovery"), QStringLiteral("discoveryPage")},
+            {QStringLiteral("shelf"), QStringLiteral("readerBookshelf")},
+            {QStringLiteral("profile"), QStringLiteral("readerProfilePage")},
+            {QStringLiteral("calendar"), QStringLiteral("readerBorrowCalendar")},
+            {QStringLiteral("loans"), QStringLiteral("loansPage")},
+            {QStringLiteral("reservations"), QStringLiteral("reservationsPage")}
+        };
+        for (const QSize &size : {QSize(1280, 720), QSize(1440, 900), QSize(1920, 1080)})
+        {
+            window.resize(size);
+            for (const auto &[pageId, pageName] : pages)
+            {
+                QVERIFY(goToPage(window, pageId));
+                QTRY_VERIFY(reachedSize(window, size));
+                auto *page = window.findChild<QWidget *>(pageName);
+                QVERIFY2(page && page->isVisible(), qPrintable(pageName));
+                QVERIFY(checkVisibleSearch(window));
+                const auto *input = window.findChild<QLineEdit *>("globalSearchInput");
+                const auto *search = window.findChild<QPushButton *>("globalSearchButton");
+                const auto inputTopLeft = input->mapTo(&window, QPoint{});
+                const auto searchTopLeft = search->mapTo(&window, QPoint{});
+                QVERIFY(inputTopLeft.x() + input->width() <= searchTopLeft.x());
+                QVERIFY(window.rect().contains(searchTopLeft + QPoint(search->width() - 1, search->height() - 1)));
+            }
+            QVERIFY(goToPage(window, QStringLiteral("home")));
+            homeScroll->verticalScrollBar()->setValue(0);
+            capture(window, QStringLiteral("VNext-适配-首页-%1x%2").arg(size.width()).arg(size.height()));
+        }
+        window.resize(1440, 900);
+        QVERIFY(goToPage(window, QStringLiteral("profile")));
+        for (const auto &entry : {QStringLiteral("profileOpenCalendar"), QStringLiteral("profileOpenLoans"),
+                                  QStringLiteral("profileOpenReservations")})
+        {
+            auto *route = visibleChild<QPushButton>(window, entry);
+            QVERIFY(route && route->height() >= 76);
+            const auto labels = route->findChildren<QLabel *>();
+            QVERIFY(labels.size() == 2);
+            for (const auto *label : labels)
+            {
+                QVERIFY(label->height() >= label->fontMetrics().height());
+                QVERIFY(route->rect().contains(QRect(label->mapTo(route, QPoint{}), label->size())));
+            }
+        }
+        capture(window, QStringLiteral("VNext-04-个人信息"));
+        for (const auto &section : {QStringLiteral("calendar"), QStringLiteral("loans"), QStringLiteral("reservations")})
+        {
+            QVERIFY(goToPage(window, section));
+            QCOMPARE(activeSection(window), QStringLiteral("profile"));
+            clickVisible(window, QStringLiteral("readerProfileBack"));
+            QVERIFY(window.findChild<QWidget *>("readerProfilePage")->isVisible());
+        }
+
+        QVERIFY(goToPage(window, QStringLiteral("calendar")));
+        auto *calendar = window.findChild<QCalendarWidget *>("borrowMonthView");
+        QVERIFY(calendar && calendar->isVisible());
+        const QDate silentMonth = QDate::currentDate().addMonths(6);
+        calendar->setCurrentPage(silentMonth.year(), silentMonth.month());
+        calendar->setSelectedDate(silentMonth);
+        QCOMPARE(calendar->monthShown(), silentMonth.month());
+        auto *eventStatus = window.findChild<QLabel *>("calendarEventStatus");
+        QTRY_VERIFY(eventStatus && eventStatus->isVisible() && !eventStatus->text().isEmpty());
+        clickVisible(window, QStringLiteral("readerProfileBack"));
+        checkOverview(window, QStringLiteral("profileActiveReservations"), QStringLiteral("1"));
+        QVERIFY(goToPage(window, QStringLiteral("reservations")));
+        auto *reservations = window.findChild<QTableView *>("reservationsTable");
+        QVERIFY(reservations && reservations->model()->rowCount() == 1);
+        reservations->selectRow(0);
+        QVERIFY(reservations->model()->index(0, 1).data(Qt::DecorationRole).isValid());
+        const auto canceledId = reservations->model()->index(0, 0).data(Qt::UserRole).toLongLong();
+        QVERIFY(canceledId > 0);
+        confirmNextDialog();
+        clickVisible(window, QStringLiteral("reservationCancel"));
+        QCOMPARE(reservationValue(window, 2), QStringLiteral("已取消"));
+        clickVisible(window, QStringLiteral("readerProfileBack"));
+        checkOverview(window, QStringLiteral("profileActiveReservations"), QStringLiteral("0"));
+        QVERIFY(goToPage(window, QStringLiteral("calendar")));
+        calendar->setSelectedDate(Circulation::businessDate());
+        QVERIFY(!isActionEnabled(window, QStringLiteral("readerEventOpen_1_%1").arg(canceledId)));
+        clickVisible(window, QStringLiteral("readerProfileBack"));
+
+        auto *retry = window.findChild<QPushButton *>("connectionRetryWorkspace");
+        QVERIFY(!retry || !retry->isVisible());
+        clickVisible(window, QStringLiteral("profileDiagnostics"));
+        QTRY_VERIFY(isActionEnabled(window, QStringLiteral("connectionRetryWorkspace")));
+    }
+
     void twoReaderReservationRelay()
     {
         QTemporaryDir directory;
@@ -651,7 +1488,8 @@ private slots:
             window.resize(1440, 900);
             window.show();
             login(window, samplePassword, samplePassword);
-            QTRY_VERIFY(window.findChild<QListWidget *>("roleNavigation"));
+            QTRY_VERIFY(visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
+            QVERIFY(goToPage(window, QStringLiteral("discovery")));
             chooseBook(window, bookId);
             confirmNextDialog();
             clickVisible(window, QStringLiteral("borrowBook"));
@@ -665,7 +1503,7 @@ private slots:
 
             logout(window);
             login(window, QStringLiteral("relay-reader-b"), QStringLiteral("relay-password-b"));
-            QTRY_VERIFY(window.findChild<QListWidget *>("roleNavigation"));
+            QTRY_VERIFY(visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
             QVERIFY(goToPage(window, QStringLiteral("loans")));
             loans = window.findChild<QTableView *>("loanTable");
             QVERIFY(loans);
@@ -680,7 +1518,7 @@ private slots:
 
             logout(window);
             login(window, samplePassword, samplePassword);
-            QTRY_VERIFY(window.findChild<QListWidget *>("roleNavigation"));
+            QTRY_VERIFY(visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
             QVERIFY(goToPage(window, QStringLiteral("reservations")));
             auto *reservations = window.findChild<QTableView *>("reservationsTable");
             QVERIFY(reservations);
@@ -701,24 +1539,42 @@ private slots:
 
             logout(window);
             login(window, QStringLiteral("relay-reader-b"), QStringLiteral("relay-password-b"));
-            QTRY_VERIFY(window.findChild<QListWidget *>("roleNavigation"));
-            QVERIFY(goToPage(window, QStringLiteral("reservations")));
+            QTRY_VERIFY(isActionEnabled(window, QStringLiteral("readerReminderCount_1")));
+            const auto readerB = Accounts::login(db.connection, QStringLiteral("relay-reader-b"),
+                                                 QStringLiteral("relay-password-b"));
+            QVERIFY(readerB.session);
+            QVector<ReaderEvents::Event> reminders;
+            checkSuccess(ReaderEvents::queryReminders(db.connection, *readerB.session, reminders));
+            QCOMPARE(reminders.size(), 1);
+            const auto pickup = reminders.first();
+            QCOMPARE(pickup.kind, ReaderEvents::Kind::Pickup);
+            QVERIFY(goToPage(window, QStringLiteral("calendar")));
+            auto *calendar = window.findChild<QCalendarWidget *>("borrowMonthView");
+            QVERIFY(calendar && calendar->isVisible());
+            calendar->setSelectedDate(pickup.date);
+            clickVisible(window, QStringLiteral("readerEventOpen_1_%1").arg(pickup.recordId));
             reservations = window.findChild<QTableView *>("reservationsTable");
             QTRY_VERIFY(reservations && reservations->isVisible());
+            QCOMPARE(reservations->selectionModel()->selectedRows().first().data(Qt::UserRole).toLongLong(), pickup.recordId);
             QCOMPARE(reservations->model()->rowCount(), 1);
             QCOMPARE(reservationValue(window, 2), QStringLiteral("待取书"));
             QVERIFY(QDateTime::fromString(reservationValue(window, 4), QStringLiteral("yyyy-MM-dd HH:mm")).isValid());
             reservations->selectRow(0);
             QCOMPARE(reservations->selectionModel()->selectedRows().size(), 1);
             QTRY_VERIFY(isActionEnabled(window, QStringLiteral("reservationCollect")));
-            capture(window, QStringLiteral("预约接力-03-甲归还-乙待取"));
+            capture(window, QStringLiteral("VNext-08-我的预约"));
             clickVisible(window, QStringLiteral("reservationCollect"));
             QCOMPARE(reservationValue(window, 2), QStringLiteral("已取书"));
+            QVERIFY(goToPage(window, QStringLiteral("home")));
+            QVERIFY(!isActionEnabled(window, QStringLiteral("readerReminderCount_1")));
+            QVERIFY(goToPage(window, QStringLiteral("calendar")));
+            QVERIFY(!isActionEnabled(window, QStringLiteral("readerEventOpen_1_%1").arg(pickup.recordId)));
             QVERIFY(goToPage(window, QStringLiteral("loans")));
             QCOMPARE(loanValue(window, 1), relayTitle);
             QCOMPARE(loanValue(window, 8), QStringLiteral("借阅中"));
+            QVERIFY(window.findChild<QTableView *>("loanTable")->model()->index(0, 1).data(Qt::DecorationRole).isValid());
             QCOMPARE(availableCopies(db.connection, bookId), 0);
-            capture(window, QStringLiteral("预约接力-04-乙领取"));
+            capture(window, QStringLiteral("VNext-07-我的借阅"));
         }
 
         QProcess restart;
@@ -746,9 +1602,19 @@ int main(int argc, char **argv)
         if (font < 0) return 1;
         app.setFont(QFont(QFontDatabase::applicationFontFamilies(font).first(), 10));
     }
+    if (app.arguments().contains(QStringLiteral("--verify-demo-startup")))
+    {
+        DemoStartupTest test;
+        return QTest::qExec(&test, {app.arguments().first()});
+    }
     if (app.arguments().contains(QStringLiteral("--verify-relay-restart")))
     {
         RelayRestartTest restart;
+        return QTest::qExec(&restart, {app.arguments().first()});
+    }
+    if (app.arguments().contains(QStringLiteral("--verify-profile-restart")))
+    {
+        ProfileRestartTest restart;
         return QTest::qExec(&restart, {app.arguments().first()});
     }
     WorkspaceTest tests;
