@@ -1406,6 +1406,19 @@ private slots:
         }
         window.resize(1440, 900);
         QVERIFY(goToPage(window, QStringLiteral("profile")));
+        for (const auto &entry : {QStringLiteral("profileOpenCalendar"), QStringLiteral("profileOpenLoans"),
+                                  QStringLiteral("profileOpenReservations")})
+        {
+            auto *route = visibleChild<QPushButton>(window, entry);
+            QVERIFY(route && route->height() >= 76);
+            const auto labels = route->findChildren<QLabel *>();
+            QVERIFY(labels.size() == 2);
+            for (const auto *label : labels)
+            {
+                QVERIFY(label->height() >= label->fontMetrics().height());
+                QVERIFY(route->rect().contains(QRect(label->mapTo(route, QPoint{}), label->size())));
+            }
+        }
         capture(window, QStringLiteral("VNext-04-个人信息"));
         for (const auto &section : {QStringLiteral("calendar"), QStringLiteral("loans"), QStringLiteral("reservations")})
         {

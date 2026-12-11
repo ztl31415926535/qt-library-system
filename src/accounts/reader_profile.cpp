@@ -82,6 +82,7 @@ const auto profileStyles = QStringLiteral(R"(
     }
     QPushButton[profileRoute="true"]
     {
+        min-height: 86px;
         background: #ffffff;
         border: 1px solid #dce4ee;
         border-radius: 12px;
@@ -235,7 +236,7 @@ QPushButton *routeButton(const QString &title, const QString &description, const
     button->setObjectName(name);
     button->setAccessibleName(title);
     button->setAccessibleDescription(description);
-    button->setMinimumHeight(88);
+    button->setFixedHeight(88);
     button->setProperty("profileRoute", true);
     button->setCursor(Qt::PointingHandCursor);
 
@@ -483,7 +484,7 @@ QWidget *createReaderProfile(QSqlDatabase database, const Session &session,
     body->setProperty("readerCanvas", true);
     page->setWidget(body);
     auto *layout = new QVBoxLayout(body);
-    layout->setContentsMargins(28, 20, 28, 24);
+    layout->setContentsMargins(8, 8, 8, 24);
     layout->setSpacing(12);
     auto *section = plainLabel(QStringLiteral("个人信息"));
     section->setProperty("readerText", QStringLiteral("heading"));
