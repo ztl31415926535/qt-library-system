@@ -21,8 +21,9 @@ foreach(cover IN LISTS reader_covers)
 endforeach()
 qt_add_resources(reader-seed reader_dataset PREFIX "/reader" FILES "${reader_manifest}" ${reader_covers})
 
-add_executable(catalog-import src/reader/import_main.cpp src/database.cpp src/localdatabase.cpp)
-target_link_libraries(catalog-import PRIVATE reader-seed)
+add_executable(catalog-import src/reader/import_main.cpp src/database.cpp src/localdatabase.cpp src/import/book_import.cpp src/accounts/authentication.cpp)
+target_include_directories(catalog-import PRIVATE src)
+target_link_libraries(catalog-import PRIVATE reader-seed Qt6::Network)
 
 add_executable(qt-library-system
     src/main.cpp
@@ -38,6 +39,10 @@ add_executable(qt-library-system
     src/accounts/readers.h
     src/accounts/reader_pages.cpp
     src/accounts/reader_pages.h
+    src/import/book_import.cpp
+    src/import/book_import.h
+    src/import/import_page.cpp
+    src/import/import_page.h
     src/accounts/page.cpp
     src/catalog/page.cpp
     src/catalog/discovery.cpp
@@ -65,6 +70,7 @@ add_executable(qt-library-system
     src/shared/circulation_support.cpp
 )
 
+target_include_directories(qt-library-system PRIVATE src)
 target_compile_features(qt-library-system PRIVATE cxx_std_17)
 target_link_libraries(qt-library-system PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network catalog-core reader-seed)
 
@@ -77,7 +83,7 @@ endif()
 
 qt_add_resources(qt-library-system library_schema
     PREFIX "/"
-    FILES database/schema.sql database/local/schema.sql
+    FILES database/schema.sql database/local/schema.sql database/demo/books.csv
 )
 
 qt_add_resources(qt-library-system library_styles
@@ -88,21 +94,24 @@ qt_add_resources(qt-library-system library_styles
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    add_executable(catalog-tests tests/catalog_tests.cpp src/database.cpp src/localdatabase.cpp src/catalog/page.cpp src/catalog/dialogs.cpp)
+    add_executable(catalog-tests tests/catalog_tests.cpp src/database.cpp src/localdatabase.cpp
+        src/catalog/page.cpp src/catalog/dialogs.cpp src/import/book_import.cpp
+        src/accounts/authentication.cpp)
     set_target_properties(catalog-tests PROPERTIES AUTOMOC ON)
-    target_link_libraries(catalog-tests PRIVATE catalog-core reader-seed Qt6::Widgets Qt6::Test)
+    target_link_libraries(catalog-tests PRIVATE catalog-core reader-seed Qt6::Widgets Qt6::Network Qt6::Test)
     target_include_directories(catalog-tests PRIVATE src)
     if(MSVC)
         target_compile_options(catalog-tests PRIVATE /utf-8)
     endif()
-    qt_add_resources(catalog-tests test_schema PREFIX "/" FILES database/schema.sql)
+    qt_add_resources(catalog-tests test_schema PREFIX "/"
+        FILES database/schema.sql database/local/schema.sql database/demo/books.csv)
     add_test(NAME catalog COMMAND catalog-tests -platform offscreen -o catalog-test-results.txt,txt)
     set_tests_properties(catalog PROPERTIES TIMEOUT 60)
 endif()
 
 if(BUILD_TESTING)
     foreach(suite accounts integration)
-        add_executable(${suite}-tests tests/${suite}_tests.cpp src/localdatabase.cpp src/accounts/authentication.cpp src/accounts/readers.cpp src/loans/circulation.cpp src/services/service.cpp src/shared/circulation_support.cpp)
+        add_executable(${suite}-tests tests/${suite}_tests.cpp src/localdatabase.cpp src/accounts/authentication.cpp src/accounts/readers.cpp src/loans/circulation.cpp src/services/service.cpp src/shared/circulation_support.cpp src/import/book_import.cpp)
         target_compile_features(${suite}-tests PRIVATE cxx_std_17)
         target_include_directories(${suite}-tests PRIVATE src)
         target_link_libraries(${suite}-tests PRIVATE catalog-core Qt6::Widgets Qt6::Network Qt6::Test)
@@ -110,7 +119,8 @@ if(BUILD_TESTING)
         if(MSVC)
             target_compile_options(${suite}-tests PRIVATE /utf-8)
         endif()
-        qt_add_resources(${suite}-tests ${suite}_schema PREFIX "/" FILES database/local/schema.sql)
+        qt_add_resources(${suite}-tests ${suite}_schema PREFIX "/"
+            FILES database/local/schema.sql database/demo/books.csv)
         add_test(NAME ${suite} COMMAND ${suite}-tests -platform offscreen -o ${suite}-test-results.txt,txt)
         set_tests_properties(${suite} PROPERTIES TIMEOUT 120)
     endforeach()
@@ -123,13 +133,28 @@ if(BUILD_TESTING)
     if(MSVC)
         target_compile_options(workspace-tests PRIVATE /utf-8)
     endif()
+    qt_add_resources(workspace-tests workspace_schema PREFIX "/"
+        FILES database/schema.sql database/local/schema.sql database/demo/books.csv src/workspace.qss)
     add_test(NAME workspace COMMAND workspace-tests -platform offscreen -o workspace-test-results.txt,txt)
     set_tests_properties(workspace PROPERTIES TIMEOUT 60)
+
+    add_executable(import-tests tests/import_tests.cpp src/localdatabase.cpp
+        src/accounts/authentication.cpp src/accounts/readers.cpp src/import/book_import.cpp)
+    target_include_directories(import-tests PRIVATE src)
+    target_link_libraries(import-tests PRIVATE Qt6::Widgets Qt6::Sql Qt6::Network Qt6::Test)
+    set_target_properties(import-tests PROPERTIES AUTOMOC ON)
+    if(MSVC)
+        target_compile_options(import-tests PRIVATE /utf-8)
+    endif()
+    qt_add_resources(import-tests import_schema PREFIX "/"
+        FILES database/local/schema.sql database/demo/books.csv)
+    add_test(NAME import COMMAND import-tests -platform offscreen -o import-test-results.txt,txt)
+    set_tests_properties(import PROPERTIES TIMEOUT 120)
 endif()
 
 if(BUILD_TESTING)
     add_executable(reader-catalog-tests tests/reader_catalog_tests.cpp
-        src/localdatabase.cpp src/reader/catalog_data.cpp src/shared/circulation_support.cpp src/accounts/authentication.cpp)
+        src/localdatabase.cpp src/import/book_import.cpp src/reader/catalog_data.cpp src/shared/circulation_support.cpp src/accounts/authentication.cpp)
     target_include_directories(reader-catalog-tests PRIVATE src)
     target_link_libraries(reader-catalog-tests PRIVATE reader-seed Qt6::Network Qt6::Test)
     set_target_properties(reader-catalog-tests PROPERTIES AUTOMOC ON)

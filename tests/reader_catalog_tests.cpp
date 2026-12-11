@@ -89,6 +89,20 @@ class ReaderCatalogTests : public QObject
     Q_OBJECT
 
 private slots:
+    void importedMetadataVisibleInReaderDetails()
+    {
+        LocalDatabase fixture;
+        QVERIFY(fixture.db.open());
+        QVERIFY(initializeLocalSchema(fixture.db).isEmpty());
+        QVERIFY(execute(fixture.db, QStringLiteral("INSERT INTO books(title,author,category,total_copies,available_copies,isbn,publisher,published_at,summary) VALUES('CSV Book','Author','Science',1,1,'9787536692930','Publisher','2020-01','Imported description')")));
+        QVector<ReaderCatalog::Book> books;
+        ReaderCatalog::Library library(fixture.db);
+        QVERIFY(library.search(QStringLiteral("9787536692930"),books).isEmpty());
+        QCOMPARE(books.size(),1);
+        QCOMPARE(books.first().publisher,QStringLiteral("Publisher"));
+        QCOMPARE(books.first().description,QStringLiteral("Imported description"));
+    }
+
     void validateAndImportAtomically()
     {
         LocalDatabase database;

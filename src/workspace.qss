@@ -1,3 +1,394 @@
+/* Libra 智慧图书馆 —— 全局样式
+   底色 #F5F7FB，主色 #356BD6，选中 #E7EFFD，文字 #1F2A44，次要文字 #7A879C */
+
+QWidget {
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI";
+    font-size: 10pt;
+    color: #1F2A44;
+}
+
+QMainWindow, QWidget[canvas="true"], #workspace {
+    background: #F5F7FB;
+}
+
+/* ---------- 登录页 ---------- */
+
+#loginCard {
+    background: #FFFFFF;
+    border: 1px solid #E3E9F3;
+    border-radius: 16px;
+}
+
+#loginBrand {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #2F63CC, stop:1 #5388ED);
+    border-top-left-radius: 16px;
+    border-bottom-left-radius: 16px;
+}
+
+#loginMark {
+    color: #DCE9FF;
+    font-size: 13pt;
+    letter-spacing: 3px;
+}
+
+#loginBrandTitle {
+    color: #FFFFFF;
+    font-size: 23pt;
+    font-weight: 600;
+}
+
+#loginBrandText {
+    color: #E4EEFF;
+    font-size: 10pt;
+    line-height: 150%;
+}
+
+#loginTitle {
+    font-size: 17pt;
+    font-weight: 600;
+    color: #1F2A44;
+}
+
+#loginForm {
+    background: #FFFFFF;
+    border-top-right-radius: 16px;
+    border-bottom-right-radius: 16px;
+}
+
+#formHint, #pageHint {
+    color: #7A879C;
+    font-size: 9pt;
+}
+
+#formError {
+    background: #FDF2F1;
+    border: 1px solid #F3D6D1;
+    border-radius: 8px;
+}
+
+#formError[info="true"] {
+    background: #EDF4FF;
+    border: 1px solid #C9DDFB;
+}
+
+#formErrorText {
+    color: #C0392B;
+}
+
+#formErrorText[info="true"] {
+    color: #2F5FA8;
+}
+
+/* ---------- 输入控件 ---------- */
+
+QLineEdit, QComboBox, QSpinBox, QDateEdit {
+    background: #FFFFFF;
+    border: 1px solid #DCE3EF;
+    border-radius: 8px;
+    padding: 7px 10px;
+    min-height: 20px;
+    selection-background-color: #E7EFFD;
+    selection-color: #356BD6;
+}
+
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDateEdit:focus {
+    border: 1px solid #5388ED;
+}
+
+QLineEdit:disabled, QComboBox:disabled {
+    background: #F3F5F9;
+    color: #A6B1C4;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 22px;
+}
+
+QComboBox QAbstractItemView {
+    background: #FFFFFF;
+    border: 1px solid #DCE3EF;
+    selection-background-color: #E7EFFD;
+    selection-color: #356BD6;
+    outline: none;
+}
+
+/* ---------- 按钮 ---------- */
+
+QPushButton {
+    background: #FFFFFF;
+    border: 1px solid #DCE3EF;
+    border-radius: 8px;
+    padding: 7px 16px;
+    color: #33415C;
+}
+
+QPushButton:hover {
+    border-color: #B9CEF5;
+    color: #356BD6;
+}
+
+QPushButton:pressed {
+    background: #EFF4FE;
+}
+
+QPushButton:disabled {
+    color: #B0BACB;
+    background: #F4F6FA;
+    border-color: #E8ECF4;
+}
+
+QPushButton[primary="true"] {
+    background: #356BD6;
+    border: 1px solid #356BD6;
+    color: #FFFFFF;
+    font-weight: 600;
+    padding: 9px 18px;
+}
+
+QPushButton[primary="true"]:hover {
+    background: #2F63CC;
+    border-color: #2F63CC;
+    color: #FFFFFF;
+}
+
+QPushButton[primary="true"]:pressed {
+    background: #2958B5;
+    border-color: #2958B5;
+}
+
+QPushButton[primary="true"]:disabled {
+    background: #A9C1EC;
+    border-color: #A9C1EC;
+    color: #F7FAFF;
+}
+
+QPushButton[linkButton="true"] {
+    background: transparent;
+    border: none;
+    color: #356BD6;
+    padding: 4px 6px;
+}
+
+QPushButton[linkButton="true"]:hover {
+    color: #2958B5;
+    text-decoration: underline;
+}
+
+QPushButton[roleTab="true"] {
+    background: #F7F9FD;
+    border: 1px solid #E3E9F3;
+    color: #61708A;
+    padding: 9px 18px;
+}
+
+QPushButton[roleTab="true"]:checked {
+    background: #E7EFFD;
+    border: 1px solid #B9CEF5;
+    color: #356BD6;
+    font-weight: 600;
+}
+
+#logoutButton {
+    background: transparent;
+    border: 1px solid transparent;
+    color: #7A879C;
+    padding: 5px 10px;
+}
+
+#logoutButton:hover {
+    color: #356BD6;
+    background: #EFF4FE;
+    border-color: #E7EFFD;
+}
+
+#connectionRetry, #connectionRetryWorkspace {
+    padding: 2px 4px;
+}
+
+/* ---------- 工作台 ---------- */
+
+#workspaceHeader {
+    background: #FFFFFF;
+    border-bottom: 1px solid #E8EDF5;
+}
+
+#pageTitle {
+    font-size: 15pt;
+    font-weight: 600;
+    color: #1F2A44;
+}
+
+#signedInAccount {
+    color: #46536B;
+    padding: 0 8px;
+}
+
+#connectionBadge {
+    color: #4E6A9B;
+    background: #F1F5FD;
+    border: 1px solid #E1EAF9;
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-size: 8.5pt;
+}
+
+#workspaceNavigation {
+    background: #FFFFFF;
+    border-right: 1px solid #E8EDF5;
+}
+
+#navigationTitle {
+    color: #97A3B8;
+    font-size: 8.5pt;
+    letter-spacing: 2px;
+    padding: 0 10px 8px 10px;
+}
+
+#roleNavigation {
+    background: transparent;
+    border: none;
+    outline: none;
+}
+
+#roleNavigation::item {
+    color: #46536B;
+    border-radius: 8px;
+    padding: 0 12px;
+    margin-bottom: 4px;
+}
+
+#roleNavigation::item:hover {
+    background: #F1F5FD;
+}
+
+#roleNavigation::item:selected {
+    background: #E7EFFD;
+    color: #356BD6;
+    font-weight: 600;
+}
+
+#workspaceContent {
+    background: #F5F7FB;
+}
+
+#card, #fileCard {
+    background: #FFFFFF;
+    border: 1px solid #E6EBF4;
+    border-radius: 12px;
+}
+
+/* ---------- 表格 ---------- */
+
+QTableWidget, QTableView, QTreeWidget, QListWidget {
+    background: #FFFFFF;
+    border: 1px solid #E6EBF4;
+    border-radius: 10px;
+    gridline-color: #EEF2F8;
+    selection-background-color: #E7EFFD;
+    selection-color: #356BD6;
+    alternate-background-color: #FAFBFE;
+    outline: none;
+}
+
+QHeaderView::section {
+    background: #F7F9FD;
+    color: #61708A;
+    border: none;
+    border-bottom: 1px solid #E6EBF4;
+    padding: 8px 10px;
+    font-weight: 600;
+}
+
+QTableCornerButton::section {
+    background: #F7F9FD;
+    border: none;
+}
+
+/* ---------- 标签页、滚动条、提示框 ---------- */
+
+QTabWidget::pane {
+    background: #FFFFFF;
+    border: 1px solid #E6EBF4;
+    border-radius: 10px;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background: transparent;
+    color: #61708A;
+    padding: 8px 16px;
+    border-bottom: 2px solid transparent;
+}
+
+QTabBar::tab:selected {
+    color: #356BD6;
+    border-bottom: 2px solid #356BD6;
+    font-weight: 600;
+}
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 10px;
+    margin: 2px;
+}
+
+QScrollBar::handle:vertical {
+    background: #D6DEEB;
+    border-radius: 5px;
+    min-height: 30px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: #B9C6DC;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
+    height: 0;
+}
+
+QScrollBar:horizontal {
+    background: transparent;
+    height: 10px;
+    margin: 2px;
+}
+
+QScrollBar::handle:horizontal {
+    background: #D6DEEB;
+    border-radius: 5px;
+    min-width: 30px;
+}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+    background: transparent;
+    width: 0;
+}
+
+QToolTip {
+    background: #1F2A44;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 8px;
+}
+
+QMessageBox, QDialog {
+    background: #F5F7FB;
+}
+
+#importSummary {
+    color: #46536B;
+    font-size: 9pt;
+}
+
+#importNotice {
+    color: #7A879C;
+    font-size: 8.5pt;
+}
+/* Existing reader and overview components */
 QMainWindow, QWidget#workspace, QWidget#workspaceContent, QWidget#loginScreen
 {
     background: #F5F7FA;
@@ -374,3 +765,9 @@ QScrollArea[readerPane="true"] QScrollBar::sub-line:vertical
 {
     height: 0;
 }
+
+/* The new login uses light brand text; keep the brand panel dark. */
+QWidget#loginBrand { background: #355d9f; }
+QLabel#loginBrandTitle { color: #ffffff; }
+QLabel#loginBrandText, QLabel#loginMark { color: #e4edfc; }
+QLabel#connectionBadge { padding: 4px 8px; border-radius: 5px; }

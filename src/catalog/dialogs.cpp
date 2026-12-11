@@ -1,3 +1,4 @@
+#include <QSqlRecord>
 #include "dialogs.h"
 #include "integration.h"
 #include <QScrollArea>
@@ -238,15 +239,22 @@ void showDetails(QWidget *parent, const Book &book, bool admin)
     const auto stockError=readStockView(QSqlDatabase::database(), {book.id}, stocks);
     add(QStringLiteral("占用明细"), stockError.isEmpty()
         ? QStringLiteral("借出未还 %1 册 / 预约预留 %2 册").arg(stocks[book.id].borrowed).arg(stocks[book.id].reserved) : stockError);
-    if (QSqlDatabase::database().tables().contains(QStringLiteral("reader_book_metadata"))) {
-        DatabaseQuery q(QSqlDatabase::database());
-        q.prepare(QStringLiteral("SELECT isbn,publisher,publication_date,description FROM reader_book_metadata WHERE book_id=?"));
+    const auto db = QSqlDatabase::database();
+    const bool hasMetadata = db.tables().contains(QStringLiteral("reader_book_metadata"));
+    const bool hasImportMetadata = db.record("books").contains("isbn");
+    QStringList publication(4, QStringLiteral("待补录"));
+    for (int pass = 0; pass < 2; ++pass) {
+        if ((pass == 0 && !hasMetadata) || (pass == 1 && !hasImportMetadata)) continue;
+        DatabaseQuery q(db);
+        q.prepare(pass == 0
+            ? QStringLiteral("SELECT isbn,publisher,publication_date,description FROM reader_book_metadata WHERE book_id=?")
+            : QStringLiteral("SELECT isbn,publisher,published_at,summary FROM books WHERE id=?"));
         q.addBindValue(book.id);
-        if (q.exec() && q.next()) {
-            const QStringList names{QStringLiteral("ISBN"),QStringLiteral("出版社"),QStringLiteral("出版日期"),QStringLiteral("简介")};
-            for(int i=0;i<names.size();++i) add(names[i],q.value(i).toString().isEmpty()?QStringLiteral("待补录"):q.value(i).toString());
-        } else add(QStringLiteral("出版资料"),q.lastError().isValid()?QStringLiteral("资料读取失败，请重试。"):QStringLiteral("待补录"));
-    } else add(QStringLiteral("出版资料"),QStringLiteral("待补录"));
+        if (q.exec() && q.next()) for(int i=0;i<4;++i)
+            if (publication[i] == QStringLiteral("待补录") && !q.value(i).toString().isEmpty()) publication[i]=q.value(i).toString();
+    }
+    const QStringList names{QStringLiteral("ISBN"),QStringLiteral("出版社"),QStringLiteral("出版日期"),QStringLiteral("简介")};
+    for(int i=0;i<4;++i) add(names[i],publication[i]);
     if (admin) add(QStringLiteral("上架状态"), book.active ? QStringLiteral("已上架") : QStringLiteral("已下架"));
     auto *body=new QWidget; body->setLayout(form);
     auto *scroll=new QScrollArea; scroll->setWidgetResizable(true); scroll->setWidget(body);

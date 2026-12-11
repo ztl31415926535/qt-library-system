@@ -69,6 +69,7 @@ void login(QWidget &window, const QString &username, const QString &password)
     auto *secret = window.findChild<QLineEdit *>("loginPassword");
     QVERIFY(name);
     QVERIFY(secret);
+    if (auto *role = window.findChild<QPushButton *>(username == QStringLiteral("admin") ? "loginRoleAdmin" : "loginRoleReader")) role->click();
     name->setText(username);
     secret->setText(password);
     QTest::keyClick(secret, Qt::Key_Return);
@@ -397,7 +398,7 @@ private slots:
         window.resize(1440, 900);
 
         login(window, QStringLiteral("admin"), QStringLiteral("wrong-pass"));
-        auto *error = window.findChild<QLabel *>("formError");
+        auto *error = window.findChild<QLabel *>("formErrorText");
         QVERIFY(error);
         QTRY_VERIFY(error->isVisible() && !error->text().isEmpty());
         QVERIFY(!window.findChild<QListWidget *>("roleNavigation"));

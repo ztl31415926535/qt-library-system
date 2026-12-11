@@ -1,3 +1,4 @@
+#include <QSqlRecord>
 #include "catalog_data.h"
 
 #include "../shared/circulation_support.h"
@@ -168,11 +169,13 @@ QString Library::read(const QString &criteria, const QVariantList &bindings, QVe
     const bool hasMetadata = database.tables().contains(QStringLiteral("reader_book_metadata"), Qt::CaseInsensitive);
     QString sql = QStringLiteral("SELECT b.id,b.title,b.author,b.category,b.total_copies,b.available_copies,"
                                  "COALESCE(l.borrow_count,0)");
+    const bool hasImportMetadata = database.record("books").contains("isbn");
     if (hasMetadata)
     {
         sql += QStringLiteral(",m.isbn,m.publisher,m.publication_date,m.description,m.cover_path,"
                               "m.cover_kind,m.source_url,m.tags_json");
     }
+    if (hasImportMetadata) sql += QStringLiteral(",b.isbn,b.publisher,b.published_at,b.summary");
     sql += QStringLiteral(" FROM books b LEFT JOIN (SELECT book_id,COUNT(*) AS borrow_count FROM loans ");
     sql += periodFilter;
     sql += QStringLiteral(" GROUP BY book_id) l ON l.book_id=b.id");
@@ -215,6 +218,13 @@ QString Library::read(const QString &criteria, const QVariantList &bindings, QVe
             {
                 book.tags.append(tag.toString());
             }
+        }
+        if (hasImportMetadata) {
+            const int offset = hasMetadata ? 15 : 7;
+            if (book.isbn.isEmpty()) book.isbn = query.value(offset).toString();
+            if (book.publisher.isEmpty()) book.publisher = query.value(offset+1).toString();
+            if (book.publicationDate.isEmpty()) book.publicationDate = query.value(offset+2).toString();
+            if (book.description.isEmpty()) book.description = query.value(offset+3).toString();
         }
         books.append(book);
     }

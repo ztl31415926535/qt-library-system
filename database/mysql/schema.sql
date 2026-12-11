@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS books (
     total_copies INT NOT NULL CHECK (total_copies >= 0),
     available_copies INT NOT NULL,
     is_active TINYINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    isbn VARCHAR(32) NOT NULL DEFAULT '',
+    publisher VARCHAR(160) NOT NULL DEFAULT '',
+    published_at VARCHAR(10) NOT NULL DEFAULT '',
+    summary TEXT,
     CHECK (available_copies BETWEEN 0 AND total_copies)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 

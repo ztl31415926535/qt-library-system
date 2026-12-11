@@ -2,6 +2,7 @@
 #include "database.h"
 #include "reader/catalog_import.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -15,6 +16,20 @@
 
 namespace
 {
+struct RuntimeState
+{
+    bool connected = false;
+    DatabaseMode mode = DatabaseMode::Local;
+    QString target;
+    QDateTime refreshedAt;
+};
+
+RuntimeState &runtimeState()
+{
+    static RuntimeState state;
+    return state;
+}
+
 QString openMysql(const QString &path)
 {
     const QFileInfo file(path);
@@ -77,6 +92,10 @@ QString openMysql(const QString &path)
     {
         return QStringLiteral("MySQL 连接成功，请先导入 database/mysql/schema.sql 并检查表的访问权限。");
     }
+
+    RuntimeState &state = runtimeState();
+    state.mode = DatabaseMode::Shared;
+    state.target = QStringLiteral("%1:%2 / %3").arg(host, QString::number(port), schema);
     return {};
 }
 
@@ -95,7 +114,14 @@ QString openSqlitePreview(const QString &isolatedDirectory)
     {
         return database.lastError().text();
     }
-    return initializeDatabaseSchema(database);
+    const QString error = initializeDatabaseSchema(database);
+    if (error.isEmpty())
+    {
+        RuntimeState &state = runtimeState();
+        state.mode = DatabaseMode::Local;
+        state.target = QStringLiteral("本机 SQLite 数据库");
+    }
+    return error;
 }
 }
 
@@ -144,11 +170,24 @@ QString initializeDatabaseSchema(QSqlDatabase database)
 
 QString initializeDatabase(const QString &isolatedDirectory)
 {
+    RuntimeState &state = runtimeState();
     if (QSqlDatabase::contains())
     {
+        const QSqlDatabase existing = QSqlDatabase::database(QSqlDatabase::defaultConnection, false);
+        if (existing.isValid() && existing.isOpen())
+        {
+            state.connected = true;
+            state.mode = existing.driverName() == QStringLiteral("QODBC")
+                ? DatabaseMode::Shared : DatabaseMode::Local;
+            state.target = state.mode == DatabaseMode::Shared
+                ? QStringLiteral("共享数据库") : QStringLiteral("本机 SQLite 数据库");
+            state.refreshedAt = QDateTime::currentDateTime();
+            return {};
+        }
         return QStringLiteral("数据库已初始化，请重新启动程序以切换配置。");
     }
 
+    state.mode = qEnvironmentVariableIsSet("QT_LIBRARY_CONFIG") ? DatabaseMode::Shared : DatabaseMode::Local;
     const bool demo = !isolatedDirectory.isEmpty() && QCoreApplication::arguments().contains(QStringLiteral("--demo"));
     const bool preview = QCoreApplication::arguments().contains(QStringLiteral("--preview"));
     QString error;
@@ -168,9 +207,54 @@ QString initializeDatabase(const QString &isolatedDirectory)
             error = ReaderCatalog::seedDemoCatalog(QSqlDatabase::database(), ReaderCatalog::seedPath);
         }
     }
-    if (!error.isEmpty() && QSqlDatabase::contains())
+    if (!error.isEmpty())
     {
+        state.connected = false;
+        if (QSqlDatabase::contains())
+        {
+            QSqlDatabase::removeDatabase(QSqlDatabase::defaultConnection);
+        }
+        return error;
+    }
+    state.connected = true;
+    state.refreshedAt = QDateTime::currentDateTime();
+    if (state.target.isEmpty())
+    {
+        state.target = QStringLiteral("本机 SQLite 数据库");
+    }
+    return {};
+}
+
+QString reconnectDatabase(const QString &isolatedDirectory)
+{
+    runtimeState().connected = false;
+    if (QSqlDatabase::contains())
+    {
+        {
+            QSqlDatabase database = QSqlDatabase::database(QSqlDatabase::defaultConnection, false);
+            if (database.isValid())
+            {
+                database.close();
+            }
+        }
         QSqlDatabase::removeDatabase(QSqlDatabase::defaultConnection);
     }
-    return error;
+    return initializeDatabase(isolatedDirectory);
+}
+
+void markDatabaseRefresh()
+{
+    RuntimeState &state = runtimeState();
+    state.refreshedAt = QDateTime::currentDateTime();
+}
+
+DatabaseState databaseState()
+{
+    const RuntimeState &state = runtimeState();
+    DatabaseState snapshot;
+    snapshot.connected = state.connected;
+    snapshot.mode = state.mode;
+    snapshot.target = state.target;
+    snapshot.refreshedAt = state.refreshedAt;
+    return snapshot;
 }

@@ -30,7 +30,11 @@ CREATE TABLE IF NOT EXISTS books (
     category TEXT NOT NULL DEFAULT '',
     total_copies INTEGER NOT NULL CHECK (total_copies >= 0),
     available_copies INTEGER NOT NULL CHECK (available_copies BETWEEN 0 AND total_copies),
-    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    isbn TEXT NOT NULL DEFAULT '',
+    publisher TEXT NOT NULL DEFAULT '',
+    published_at TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS loans (

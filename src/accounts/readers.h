@@ -33,6 +33,8 @@ QString listReaders(QSqlDatabase database, const Session &session, const QString
                     QVector<ReaderRecord> &readers);
 QString readMyProfile(QSqlDatabase database, const Session &session, ReaderRecord &reader);
 QString createReader(QSqlDatabase database, const Session &session, const NewReader &reader);
+QString registerReader(QSqlDatabase database, const NewReader &registration,
+                       QString &cardNumber, qint64 &readerId);
 QString updateReader(QSqlDatabase database, const Session &session, qint64 readerId,
                      const QString &fullName, const QString &contact);
 QString deactivateReader(QSqlDatabase database, const Session &session, qint64 readerId);

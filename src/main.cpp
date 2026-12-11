@@ -3,6 +3,7 @@
 #include "accounts/reader_pages.h"
 #include "catalog/discovery.h"
 #include "database.h"
+#include "import/import_page.h"
 #include "loans/circulation.h"
 #include "loans/page.h"
 #include "loans/reader_history.h"
@@ -13,6 +14,7 @@
 #include "ui_visuals.h"
 
 #include <QApplication>
+#include <QSqlQuery>
 #include <QDialog>
 #include <QFile>
 #include <QHBoxLayout>
@@ -212,33 +214,21 @@ private:
 
     void showLogin(const QString &message = {})
     {
-        QString mode = QStringLiteral("连接方式  本地 SQLite");
-        if (!demoDirectory.isEmpty())
-        {
-            mode = QStringLiteral("本地演示 · 管理员 admin / admin · 读者 123456 / 123456");
-        }
-        else if (qEnvironmentVariableIsSet("QT_LIBRARY_CONFIG"))
-        {
-            mode = QStringLiteral("连接方式  共享馆藏");
-        }
-        auto *loginPage = Accounts::createLoginPage(
-            message, mode,
-            [this](const QString &username, const QString &password)
-            {
-                if (!QSqlDatabase::contains())
-                {
-                    const QString error = initializeDatabase(demoDirectory);
-                    if (!error.isEmpty())
-                    {
-                        return Accounts::LoginResult{{}, error};
-                    }
-                }
-                return Accounts::login(QSqlDatabase::database(), username, password);
-            },
-            [this](const Session &session)
-            {
-                QTimer::singleShot(0, this, [this, session] { showWorkspace(session); });
-            });
+        const auto startup = initializeDatabase(demoDirectory);
+        Accounts::LoginEnvironment environment;
+        environment.authenticate = [this](const QString &username, const QString &password) {
+            const auto error = initializeDatabase(demoDirectory);
+            if (!error.isEmpty()) return Accounts::LoginResult{{},error};
+            return Accounts::login(QSqlDatabase::database(),username,password);
+        };
+        environment.openSession = [this](const Session &session) {
+            QTimer::singleShot(0,this,[this,session]{showWorkspace(session);});
+        };
+        environment.registerReader = [](const Accounts::NewReader &request, QString &card, qint64 &id) {
+            return Accounts::registerReader(QSqlDatabase::database(),request,card,id);
+        };
+        environment.retryConnection = [this]{return reconnectDatabase(demoDirectory);};
+        auto *loginPage = Accounts::createLoginPage(message.isEmpty()?startup:message,environment);
         replaceScreen(loginPage);
     }
 
@@ -335,6 +325,34 @@ private:
             headerLayout->addWidget(badge, 0, Qt::AlignVCenter);
             headerLayout->addSpacing(12);
         }
+        auto *connectionBadge = new QLabel;
+        connectionBadge->setObjectName(QStringLiteral("connectionBadge"));
+        auto *retryConnection = new QPushButton(QStringLiteral("重新连接"));
+        retryConnection->setObjectName(QStringLiteral("connectionRetryWorkspace"));
+        retryConnection->setProperty("linkButton",true);
+        headerLayout->addWidget(connectionBadge);
+        headerLayout->addWidget(retryConnection);
+        auto *connectionTimer = new QTimer(workspace);
+        const auto updateConnection = [connectionBadge] {
+            QSqlQuery probe(QSqlDatabase::database());
+            const bool ok = probe.exec(QStringLiteral("SELECT 1"));
+            if (ok) markDatabaseRefresh();
+            const auto state = databaseState();
+            connectionBadge->setText(!ok ? QStringLiteral("连接异常")
+                : state.mode == DatabaseMode::Shared ? QStringLiteral("共享数据库已连接") : QStringLiteral("本地数据库已连接"));
+            connectionBadge->setToolTip(QStringLiteral("最近成功检查：%1").arg(state.refreshedAt.toString(QStringLiteral("HH:mm:ss"))));
+        };
+        connect(connectionTimer,&QTimer::timeout,workspace,updateConnection);
+        connectionTimer->start(30000);
+        updateConnection();
+        connect(retryConnection,&QPushButton::clicked,workspace,[this] {
+            // Destroy all pages holding database handles before login-page reconnection.
+            QTimer::singleShot(0,this,[this] {
+                delete takeCentralWidget();
+                const auto error = reconnectDatabase(demoDirectory);
+                showLogin(error.isEmpty()?QStringLiteral("连接已恢复，请重新登录。"):error);
+            });
+        });
         headerLayout->addWidget(avatar);
         headerLayout->addWidget(signedIn);
         body->addWidget(header);
@@ -373,6 +391,15 @@ private:
         };
         if (isAdmin)
         {
+            catalogActions.importCatalog = [session](QWidget *parent) {
+                QDialog dialog(parent);
+                dialog.setWindowTitle(QStringLiteral("CSV 图书导入"));
+                dialog.resize(1000,700);
+                auto *layout = new QVBoxLayout(&dialog);
+                layout->addWidget(createImportPage(session));
+                dialog.exec();
+                return QString{};
+            };
             auto *catalog = createCatalogPage(true, catalogActions);
             auto *tabs = new QTabWidget;
             tabs->setObjectName(QStringLiteral("circulationTabs"));

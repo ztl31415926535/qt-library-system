@@ -1,4 +1,5 @@
 #include "database.h"
+#include "import/book_import.h"
 
 #include <QDir>
 #include <QFile>
@@ -6,11 +7,45 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QPair>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QVector>
 
 namespace
 {
+QString migrateBookMetadata(QSqlDatabase database)
+{
+    QSqlQuery query(database);
+    if (!query.exec(QStringLiteral("PRAGMA table_info(books)")))
+    {
+        return query.lastError().text();
+    }
+    QStringList columns;
+    while (query.next())
+    {
+        columns.append(query.value(1).toString());
+    }
+
+    const QVector<QPair<QString, QString>> wanted = {
+        {QStringLiteral("isbn"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
+        {QStringLiteral("publisher"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
+        {QStringLiteral("published_at"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
+        {QStringLiteral("summary"), QStringLiteral("TEXT NOT NULL DEFAULT ''")}};
+    for (const auto &column : wanted)
+    {
+        if (columns.contains(column.first))
+        {
+            continue;
+        }
+        if (!query.exec(QStringLiteral("ALTER TABLE books ADD COLUMN %1 %2").arg(column.first, column.second)))
+        {
+            return query.lastError().text();
+        }
+    }
+    return {};
+}
+
 QString migrateLoansForeignKey(QSqlDatabase database)
 {
     QSqlQuery query(database);
@@ -142,6 +177,10 @@ QString initializeLocalSchema(QSqlDatabase database)
         const QString error = database.lastError().text();
         database.rollback();
         return error;
+    }
+    if (const QString migration = migrateBookMetadata(database); !migration.isEmpty())
+    {
+        return migration;
     }
     return migrateLoansForeignKey(database);
 }

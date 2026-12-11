@@ -95,6 +95,49 @@ QString validateProfile(const QString &fullName, const QString &contact)
     return {};
 }
 
+QString validateAccount(const QString &username, const QString &password,
+                        const QString &fullName, const QString &contact)
+{
+    if (username.isEmpty() || username.toUcs4().size() > 64)
+    {
+        return QStringLiteral("登录名不能为空，且最多为 64 个字符。");
+    }
+    if (const QString error = validateProfile(fullName, contact); !error.isEmpty())
+    {
+        return error;
+    }
+    const qsizetype passwordLength = password.toUcs4().size();
+    if (passwordLength < 8 || passwordLength > 128 || password.trimmed().isEmpty())
+    {
+        return QStringLiteral("登录密码须为 8 至 128 个字符，且不能全为空白。");
+    }
+    return {};
+}
+
+QString nextCardNumber(QSqlDatabase database)
+{
+    DatabaseQuery query(database);
+    if (!query.exec(QStringLiteral("SELECT card_no FROM readers")))
+    {
+        return {};
+    }
+    int largest = 0;
+    while (query.next())
+    {
+        bool numeric = false;
+        const int value = query.value(0).toString().toInt(&numeric);
+        if (numeric && value > largest)
+        {
+            largest = value;
+        }
+    }
+    if (query.lastError().isValid())
+    {
+        return {};
+    }
+    return QStringLiteral("%1").arg(largest + 1, 4, 10, QLatin1Char('0'));
+}
+
 bool duplicateEntry(const QSqlError &error)
 {
     if (error.nativeErrorCode() == "19" || error.nativeErrorCode() == "2067" || error.nativeErrorCode() == "1555") return true;
@@ -191,22 +234,13 @@ QString createReader(QSqlDatabase database, const Session &session, const NewRea
     const QString cardNumber = reader.cardNumber.trimmed();
     const QString fullName = reader.fullName.trimmed();
     const QString contact = contactValue(reader.contact);
-    if (username.isEmpty() || username.toUcs4().size() > 64)
+    if (const QString error = validateAccount(username, reader.password, fullName, contact); !error.isEmpty())
     {
-        return QStringLiteral("登录名不能为空，且最多为 64 个字符。");
+        return error;
     }
     if (cardNumber.isEmpty() || cardNumber.toUcs4().size() > 40)
     {
         return QStringLiteral("借书证号不能为空，且最多为 40 个字符。");
-    }
-    if (const QString error = validateProfile(fullName, contact); !error.isEmpty())
-    {
-        return error;
-    }
-    const qsizetype passwordLength = reader.password.toUcs4().size();
-    if (passwordLength < 8 || passwordLength > 128 || reader.password.trimmed().isEmpty())
-    {
-        return QStringLiteral("登录密码须为 8 至 128 个字符，且不能全为空白。");
     }
     const QString passwordHash = hashPassword(reader.password);
     if (passwordHash.isEmpty())
@@ -258,6 +292,83 @@ QString createReader(QSqlDatabase database, const Session &session, const NewRea
     }
     query.finish();
     return transaction.commit() ? QString() : failure;
+}
+
+QString registerReader(QSqlDatabase database, const NewReader &registration,
+                       QString &cardNumber, qint64 &readerId)
+{
+    cardNumber.clear();
+    readerId = 0;
+    const QString username = registration.username.trimmed();
+    const QString fullName = registration.fullName.trimmed();
+    const QString contact = contactValue(registration.contact);
+    if (const QString error = validateAccount(username, registration.password, fullName, contact); !error.isEmpty())
+    {
+        return error;
+    }
+    const QString card = nextCardNumber(database);
+    if (card.isEmpty())
+    {
+        return QStringLiteral("暂时无法生成借书证号，请稍后重试。");
+    }
+    const QString passwordHash = hashPassword(registration.password);
+    if (passwordHash.isEmpty())
+    {
+        return QStringLiteral("无法生成密码凭据，请重试。");
+    }
+
+    const QString failure = QStringLiteral("注册失败，请检查数据库连接后重试。");
+    Transaction transaction(database);
+    if (!transaction.started())
+    {
+        return failure;
+    }
+    DatabaseQuery query(database);
+    if (!query.prepare(QStringLiteral("INSERT INTO users (username, display_name, password_hash, role, is_active) "
+                                      "VALUES (?, ?, ?, 'reader', 1)")))
+    {
+        return failure;
+    }
+    query.addBindValue(username);
+    query.addBindValue(fullName);
+    query.addBindValue(passwordHash);
+    if (!query.exec())
+    {
+        return duplicateEntry(query.lastError()) ? QStringLiteral("该登录名已被注册，换一个试试。") : failure;
+    }
+    query.finish();
+
+    if (!query.prepare(QStringLiteral("INSERT INTO readers (user_id, card_no, full_name, contact) "
+                                      "SELECT id, ?, ?, ? FROM users WHERE username = ? AND role = 'reader'")))
+    {
+        return failure;
+    }
+    query.addBindValue(card);
+    query.addBindValue(fullName);
+    query.addBindValue(contact);
+    query.addBindValue(username);
+    if (!query.exec())
+    {
+        return duplicateEntry(query.lastError()) ? QStringLiteral("借书证号生成冲突，请重新提交。") : failure;
+    }
+    if (!query.prepare(QStringLiteral("SELECT r.id FROM readers r JOIN users u ON u.id = r.user_id "
+                                      "WHERE u.username = ? AND u.role = 'reader'")))
+    {
+        return failure;
+    }
+    query.addBindValue(username);
+    if (!query.exec() || !query.next())
+    {
+        return failure;
+    }
+    readerId = query.value(0).toLongLong();
+    query.finish();
+    if (!transaction.commit())
+    {
+        return failure;
+    }
+    cardNumber = card;
+    return {};
 }
 
 QString updateReader(QSqlDatabase database, const Session &session, qint64 readerId,
