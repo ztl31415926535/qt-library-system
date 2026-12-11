@@ -313,6 +313,7 @@ private:
         auto *avatar = new QPushButton(isAdmin ? QStringLiteral("管") : QStringLiteral("读"));
         avatar->setObjectName(QStringLiteral("workspaceAvatar"));
         avatar->setFixedSize(32, 32);
+        avatar->setStyleSheet(QStringLiteral("QPushButton { padding:0; margin:0; border:0; border-radius:16px; background:#EAF1FB; color:#355D9F; } QPushButton::menu-indicator { image:none; width:0; }"));
 
         headerLayout->addWidget(workspaceLabel);
         headerLayout->addWidget(separator);
