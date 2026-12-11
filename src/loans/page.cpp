@@ -3,6 +3,7 @@
 #include "../accounts/authentication.h"
 #include "circulation.h"
 #include "page.h"
+#include "../services/reader_events.h"
 
 #include <QAbstractItemView>
 #include <QDateTime>
@@ -39,7 +40,7 @@ enum LoanColumn
     ColumnCount
 };
 
-constexpr int upcomingDays = 3;
+using ReaderEvents::upcomingDueDays;
 
 QTimeZone businessTimeZone()
 {
@@ -70,7 +71,7 @@ QString loanState(const Circulation::LoanRecord &loan, const QDate &today)
         {
             return QStringLiteral("今天到期");
         }
-        if (daysUntilDue <= upcomingDays)
+        if (daysUntilDue <= upcomingDueDays)
         {
             return QStringLiteral("即将到期");
         }
@@ -212,6 +213,32 @@ public:
         reload();
     }
 
+    void focusRecord(qint64 id, const QDate &expectedDue)
+    {
+        stateFilter->setCurrentIndex(0);
+        if (!loadError.isEmpty())
+        {
+            return;
+        }
+        for (int row = 0; row < model->rowCount(); ++row)
+        {
+            const auto index = model->index(row, IdColumn);
+            if (index.data(Qt::UserRole).toLongLong() == id)
+            {
+                table->selectRow(row);
+                table->scrollTo(index);
+                table->setFocus();
+                const auto *loan = selectedLoan();
+                if (loan && (loan->returnedAt.isValid() || loan->dueDate != expectedDue))
+                {
+                    LibraUi::setFeedback(status, QStringLiteral("该借阅提醒已更新，以下为当前记录。"));
+                }
+                return;
+            }
+        }
+        LibraUi::setFeedback(status, QStringLiteral("该借阅记录已不可用，列表已刷新。"));
+    }
+
 private:
     QComboBox *stateFilter;
     QLabel *summary;
@@ -256,7 +283,7 @@ private:
             if (!loan.returnedAt.isValid())
             {
                 ++open;
-                if (loan.dueDate.isValid() && loan.dueDate <= today.addDays(upcomingDays))
+                if (loan.dueDate.isValid() && loan.dueDate <= today.addDays(upcomingDueDays))
                 {
                     ++due;
                 }
@@ -290,7 +317,7 @@ private:
             {
                 state->setForeground(QColor("#9C3944"));
             }
-            else if (loan.dueDate.isValid() && loan.dueDate <= today.addDays(upcomingDays))
+            else if (loan.dueDate.isValid() && loan.dueDate <= today.addDays(upcomingDueDays))
             {
                 state->setForeground(QColor("#805316"));
             }
@@ -391,4 +418,12 @@ QWidget *createLoansPage(bool admin)
 {
     return new QLabel(admin ? QStringLiteral("借阅记录：查询读者的借阅和归还情况")
                            : QStringLiteral("借书、还书和个人借阅记录"));
+}
+
+void focusReaderLoan(QWidget *page, qint64 loanId, const QDate &expectedDue)
+{
+    if (auto *loans = dynamic_cast<LoansPage *>(page))
+    {
+        loans->focusRecord(loanId, expectedDue);
+    }
 }

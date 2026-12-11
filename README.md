@@ -29,9 +29,9 @@ ctest --test-dir build --output-on-failure
 env -u QT_LIBRARY_CONFIG ./build/qt-library-system --demo
 ```
 
-使用读者账号 `123456 / 123456` 登录。演示库含 [50 本真实书目](database/reader-books.json)、2 张获准使用的同版本出版封面和 48 张馆藏自制封面。封面随 Qt 资源离线加载，出处和许可见书目清单。馆藏数量与借阅流水是实训数据，存在独立的临时 SQLite 库中，随演示程序退出清理。
+使用读者账号 `123456 / 123456` 登录。演示库含 [55 本真实书目](database/reader-books.json)。其中 2 本使用获准展示的同版本出版封面，48 本使用馆藏自制封面，5 本使用统一默认封面。封面与书目资源可离线加载，出处和许可见书目清单。馆藏数量与借阅流水是实训数据，存在独立的临时 SQLite 库中，随演示程序退出清理。
 
-本轮在 macOS arm64、Qt 6.12 和 SQLite 上通过 6 套 CTest，覆盖登录、权限、借还预约、导入幂等、统一详情、统计口径及模型降级。模型接口以本机测试服务验证。Windows、共享 MySQL/QODBC 和第三方模型服务仍待实机复验。
+团队本地集成在 macOS arm64、Qt 6.12 和 SQLite 上通过 7 套 CTest，覆盖注册与登录、演示库重连、CSV 导入、借还预约、统一详情、书架、提醒、日历和模型降级。模型接口以本机测试服务验证。Windows、共享 MySQL/QODBC 和第三方模型服务仍待实机复验。
 
 ### 持久库导入
 
@@ -72,7 +72,7 @@ env -u QT_LIBRARY_CONFIG ./build/qt-library-system --demo
 env -u QT_LIBRARY_CONFIG ./build/qt-library-system --demo --preview
 ```
 
-普通启动使用持久化的本地 SQLite 数据。`--demo` 使用带演示标记的临时库，每次启动重新载入 50 本书目和演示流水。`--preview` 打开旧版模块预览，与 `--demo` 组合时使用临时预览库。演示账号见下表。
+普通启动使用持久化的本地 SQLite 数据。`--demo` 使用带演示标记的临时库，每次启动重新载入 55 本书目和演示流水。`--preview` 打开旧版模块预览，与 `--demo` 组合时使用临时预览库。演示账号见下表。
 
 ## 2026-11-21 完整集成版
 
@@ -114,6 +114,12 @@ env -u QT_LIBRARY_CONFIG ./build/qt-library-system --demo --preview
 ## 构建与启动
 
 Windows 联调使用 Qt 6.9.3 MinGW 64-bit、MinGW-w64 GCC 13.1.0、CMake 3.30.5 和 Ninja 1.12.1。在 Qt Creator 打开根目录的 `CMakeLists.txt`，选用对应的桌面套件。已配置 Qt 和编译器的终端也可运行 `cmake -S . -B build -G Ninja`、`cmake --build build`。
+
+### 读者首页与个人服务
+
+读者登录后可在首页查看逾期、即将到期和待领取提醒。书架从统一详情收藏馆藏，借阅日历可按月查看应还与领取截止，AI 馆长提供 C++ 入门、科幻阅读、历史入门主题书单。部署共享数据库时按成员 4 集成说明应用收藏迁移。
+
+[成员 4 接口与迁移](docs/member4-interfaces.md) · [开发与验证记录](docs/member4-progress.md)
 
 ### MySQL 联调
 

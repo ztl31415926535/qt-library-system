@@ -10,6 +10,10 @@
 #include "overview/overview.h"
 #include "pages.h"
 #include "reader/assistant.h"
+#include "reader/bookshelf.h"
+#include "reader/favorites.h"
+#include "services/demo_reader_events.h"
+#include "services/reader_event_pages.h"
 #include "services/page.h"
 #include "ui_visuals.h"
 
@@ -43,7 +47,7 @@ using Accounts::Session;
 
 void paintIcon(QPainter &painter, const QRectF &bounds, const QString &name, const QColor &color)
 {
-    if (name == QStringLiteral("catalog") || name == QStringLiteral("discovery"))
+    if (name == QStringLiteral("catalog") || name == QStringLiteral("discovery") || name == QStringLiteral("shelf"))
     {
         LibraUi::paintBooks(painter, bounds, color);
         return;
@@ -53,7 +57,7 @@ void paintIcon(QPainter &painter, const QRectF &bounds, const QString &name, con
     painter.translate(bounds.topLeft());
     painter.setPen(QPen(color, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.setBrush(Qt::NoBrush);
-    if (name == QStringLiteral("overview"))
+    if (name == QStringLiteral("overview") || name == QStringLiteral("home"))
     {
         for (int y : {2, 11})
         {
@@ -62,6 +66,13 @@ void paintIcon(QPainter &painter, const QRectF &bounds, const QString &name, con
                 painter.drawRoundedRect(QRectF(x, y, 6, 6), 1.6, 1.6);
             }
         }
+    }
+    else if (name == QStringLiteral("calendar"))
+    {
+        painter.drawRoundedRect(QRectF(2, 4, 16, 14), 2, 2);
+        painter.drawLine(QPointF(2, 9), QPointF(18, 9));
+        painter.drawLine(QPointF(6, 2), QPointF(6, 6));
+        painter.drawLine(QPointF(14, 2), QPointF(14, 6));
     }
     else if (name == QStringLiteral("ranking"))
     {
@@ -212,23 +223,45 @@ private:
         content->layout()->setContentsMargins(margin, 20, margin, 20);
     }
 
+    QString openWorkspaceDatabase(bool reconnect = false)
+    {
+        const auto error = reconnect ? reconnectDatabase(demoDirectory) : initializeDatabase(demoDirectory);
+        if (!error.isEmpty() || demoEventsSeeded || demoDirectory.isEmpty()
+            || !QCoreApplication::arguments().contains(QStringLiteral("--demo")))
+        {
+            return error;
+        }
+        const auto seedError = seedDemoReaderEvents(QSqlDatabase::database());
+        demoEventsSeeded = seedError.isEmpty();
+        return seedError;
+    }
+
     void showLogin(const QString &message = {})
     {
-        const auto startup = initializeDatabase(demoDirectory);
+        const auto startup = openWorkspaceDatabase();
         Accounts::LoginEnvironment environment;
-        environment.authenticate = [this](const QString &username, const QString &password) {
-            const auto error = initializeDatabase(demoDirectory);
-            if (!error.isEmpty()) return Accounts::LoginResult{{},error};
-            return Accounts::login(QSqlDatabase::database(),username,password);
+        environment.authenticate = [this](const QString &username, const QString &password)
+        {
+            const auto error = openWorkspaceDatabase();
+            if (!error.isEmpty())
+            {
+                return Accounts::LoginResult{{}, error};
+            }
+            return Accounts::login(QSqlDatabase::database(), username, password);
         };
-        environment.openSession = [this](const Session &session) {
-            QTimer::singleShot(0,this,[this,session]{showWorkspace(session);});
+        environment.openSession = [this](const Session &session)
+        {
+            QTimer::singleShot(0, this, [this, session] { showWorkspace(session); });
         };
-        environment.registerReader = [](const Accounts::NewReader &request, QString &card, qint64 &id) {
-            return Accounts::registerReader(QSqlDatabase::database(),request,card,id);
+        environment.registerReader = [](const Accounts::NewReader &request, QString &card, qint64 &id)
+        {
+            return Accounts::registerReader(QSqlDatabase::database(), request, card, id);
         };
-        environment.retryConnection = [this]{return reconnectDatabase(demoDirectory);};
-        auto *loginPage = Accounts::createLoginPage(message.isEmpty()?startup:message,environment);
+        environment.retryConnection = [this]
+        {
+            return openWorkspaceDatabase(true);
+        };
+        auto *loginPage = Accounts::createLoginPage(message.isEmpty() ? startup : message, environment);
         replaceScreen(loginPage);
     }
 
@@ -349,7 +382,7 @@ private:
             // Destroy all pages holding database handles before login-page reconnection.
             QTimer::singleShot(0,this,[this] {
                 delete takeCentralWidget();
-                const auto error = reconnectDatabase(demoDirectory);
+                const auto error = openWorkspaceDatabase(true);
                 showLogin(error.isEmpty()?QStringLiteral("连接已恢复，请重新登录。"):error);
             });
         });
@@ -443,6 +476,14 @@ private:
             {
                 return Circulation::reserveBook(database, session, bookId);
             };
+            catalogActions.isFavorite = [database, session](qint64 id, bool &favorite)
+            {
+                return ReaderFavorites::queryFavoriteState(database, session, id, favorite);
+            };
+            catalogActions.setFavorite = [database, session](qint64 id, bool favorite)
+            {
+                return ReaderFavorites::setFavorite(database, session, id, favorite);
+            };
             auto *discovery = createDiscoveryPage(database, session, catalogActions,
                 [navigate] { navigate(QStringLiteral("reservations")); },
                 [navigate] { navigate(QStringLiteral("ranking")); });
@@ -456,11 +497,52 @@ private:
                 openReaderBookDetail(discovery, id, [navigate, source] { navigate(source); });
                 navigate(QStringLiteral("discovery"));
             };
+            auto *loans = createLoansPage(database, session, openDiscovery);
+            auto *reservations = createServicesPage(database, session, openDiscovery);
+            auto *assistant = ReaderAssistant::createPage(database,
+                [openBookFrom](qint64 id)
+                {
+                    openBookFrom(QStringLiteral("assistant"), id);
+                }, catalogActions.synchronizeStock);
+            const auto openRecord = [navigate, loans, reservations](const ReaderEvents::Event &event)
+            {
+                if (event.kind == ReaderEvents::Kind::Pickup)
+                {
+                    navigate(QStringLiteral("reservations"));
+                    focusReaderReservation(reservations, event.recordId, event.deadlineUtc);
+                }
+                else
+                {
+                    navigate(QStringLiteral("loans"));
+                    focusReaderLoan(loans, event.recordId, event.date);
+                }
+            };
+            addPage(QStringLiteral("home"), QStringLiteral("读者首页"), ReaderEvents::createHome(database, session,
+                openRecord,
+                [navigate]
+                {
+                    navigate(QStringLiteral("shelf"));
+                },
+                [navigate]
+                {
+                    navigate(QStringLiteral("calendar"));
+                },
+                [navigate, assistant]
+                {
+                    navigate(QStringLiteral("assistant"));
+                    ReaderAssistant::showThemes(assistant);
+                }));
             addPage(QStringLiteral("discovery"), QStringLiteral("图书发现"), discovery);
             addPage(QStringLiteral("ranking"), QStringLiteral("借阅榜单"), createReaderRanking(database,
                 [openBookFrom](qint64 id) { openBookFrom(QStringLiteral("ranking"), id); }));
-            addPage(QStringLiteral("assistant"), QStringLiteral("AI 馆长"), ReaderAssistant::createPage(database,
-                [openBookFrom](qint64 id) { openBookFrom(QStringLiteral("assistant"), id); }));
+            addPage(QStringLiteral("assistant"), QStringLiteral("AI 馆长"), assistant);
+            addPage(QStringLiteral("shelf"), QStringLiteral("我的书架"), ReaderUi::createBookshelfPage(database, session,
+                [openBookFrom](qint64 id)
+                {
+                    openBookFrom(QStringLiteral("shelf"), id);
+                }, openDiscovery));
+            addPage(QStringLiteral("calendar"), QStringLiteral("借阅日历"),
+                ReaderEvents::createCalendar(database, session, openRecord));
             connect(navigation, &QListWidget::itemClicked, discovery, [discovery](QListWidgetItem *item)
             {
                 if (item->data(Qt::UserRole).toString() == QStringLiteral("discovery"))
@@ -469,9 +551,9 @@ private:
                 }
             });
             addPage(QStringLiteral("loans"), QStringLiteral("我的借阅"),
-                recordPage(QStringLiteral("我的借阅"), createLoansPage(database, session, openDiscovery)));
+                recordPage(QStringLiteral("我的借阅"), loans));
             addPage(QStringLiteral("reservations"), QStringLiteral("我的预约"),
-                recordPage(QStringLiteral("我的预约"), createServicesPage(database, session, openDiscovery)));
+                recordPage(QStringLiteral("我的预约"), reservations));
             addPage(QStringLiteral("profile"), QStringLiteral("个人资料"), recordPage(QStringLiteral("个人资料"),
                 Accounts::createReaderProfilePage(database, session)));
         }
@@ -518,6 +600,7 @@ private:
     }
 
     QString demoDirectory;
+    bool demoEventsSeeded = false;
 };
 
 QWidget *createPreview()

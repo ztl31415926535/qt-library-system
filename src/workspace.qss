@@ -771,3 +771,36 @@ QWidget#loginBrand { background: #355d9f; }
 QLabel#loginBrandTitle { color: #ffffff; }
 QLabel#loginBrandText, QLabel#loginMark { color: #e4edfc; }
 QLabel#connectionBadge { padding: 4px 8px; border-radius: 5px; }
+
+QWidget#readerEventCanvas
+{
+    background: #F5F7FA;
+}
+QFrame[panel="true"]
+{
+    background: #FFFFFF;
+    border: 1px solid #DFE6EF;
+    border-radius: 12px;
+}
+QLabel#sectionTitle, QLabel[sectionTitle="true"]
+{
+    font-weight: 600;
+}
+QCalendarWidget#borrowMonthView QWidget#qt_calendar_navigationbar
+{
+    background: #EAF1FB;
+}
+QCalendarWidget#borrowMonthView QToolButton
+{
+    color: #284E87;
+    font-weight: 600;
+    background: transparent;
+}
+QCalendarWidget#borrowMonthView QAbstractItemView
+{
+    background: #FFFFFF;
+    alternate-background-color: #F5F7FA;
+    color: #17263B;
+    selection-background-color: #D9E8FE;
+    selection-color: #17263B;
+}

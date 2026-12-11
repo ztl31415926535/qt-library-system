@@ -158,6 +158,19 @@ Library::Library(QSqlDatabase database)
 {
 }
 
+QStringList matchedTerms(const Book &book, const QStringList &terms)
+{
+    QStringList matched;
+    for (const auto &term : terms)
+    {
+        if (match(book, normalized(term)) > 0)
+        {
+            matched.append(term);
+        }
+    }
+    return matched;
+}
+
 QString Library::read(const QString &criteria, const QVariantList &bindings, QVector<Book> &books,
                       const QString &periodFilter, const QVariantList &periodBindings) const
 {
@@ -395,7 +408,7 @@ QString Library::related(qint64 bookId, int limit, QVector<Book> &books) const
 
 QString Library::recommend(const QString &text, const SearchIntent &intent, QVector<Book> &books) const
 {
-    const auto error = list({}, books);
+    const auto error = list(intent.categoryFilter, books);
     if (!error.isEmpty())
     {
         return error;
@@ -408,7 +421,7 @@ QString Library::recommend(const QString &text, const SearchIntent &intent, QVec
     const int limit = std::clamp(intent.limit, 1, 10);
     const bool availableOnly = intent.availableOnly || normalizedText.contains(QStringLiteral("只看可借"))
         || normalizedText.contains(QStringLiteral("有库存的")) || normalizedText.contains(QStringLiteral("目前可借的"));
-    if (similar)
+    if (similar && intent.categoryFilter.isEmpty())
     {
         for (const auto &candidate : std::as_const(books))
         {
