@@ -52,7 +52,7 @@ qint64 editBook(QWidget *parent, const Service &service, const Book *before)
 {
     QDialog dialog(parent);
     dialog.setObjectName(QStringLiteral("bookEditor"));
-    dialog.setWindowTitle(before ? QStringLiteral("编辑图书") : QStringLiteral("新增图书"));
+    dialog.setWindowTitle(before ? QStringLiteral("图书详情") : QStringLiteral("新增图书"));
     dialog.setStyleSheet(styleSheet());
     dialog.setMinimumWidth(470);
     auto *layout = new QVBoxLayout(&dialog);
@@ -140,9 +140,37 @@ qint64 editBook(QWidget *parent, const Service &service, const Book *before)
     save->setProperty("primary", true);
     save->setDefault(true);
     save->setEnabled(categoryError.isEmpty());
+    bool editing = !before;
+    auto *editMode = buttons->addButton(QStringLiteral("编辑模式"), QDialogButtonBox::ActionRole);
+    editMode->setObjectName(QStringLiteral("editMode"));
+    editMode->setAutoDefault(false);
+    const auto updateMode = [&] {
+        for (auto *input : {title, author, isbn, publisher, date}) input->setReadOnly(!editing);
+        summary->setReadOnly(!editing);
+        total->setReadOnly(!editing);
+        total->setButtonSymbols(editing ? QAbstractSpinBox::UpDownArrows : QAbstractSpinBox::NoButtons);
+        category->setEnabled(editing);
+        active->setEnabled(editing);
+        save->setVisible(editing);
+        save->setEnabled(editing && categoryError.isEmpty());
+        save->setDefault(editing);
+        editMode->setVisible(!editing);
+        cancel->setText(editing ? QStringLiteral("取消") : QStringLiteral("关闭"));
+        hint->setText(editing ? QStringLiteral("带 * 的项目必填。点击保存后修改才会生效。")
+                              : QStringLiteral("当前为只读模式。点击“编辑模式”后可修改图书信息。"));
+        dialog.setWindowTitle(editing ? (before ? QStringLiteral("编辑图书") : QStringLiteral("新增图书")) : QStringLiteral("图书详情"));
+        heading->setText(dialog.windowTitle());
+    };
+    updateMode();
+    QObject::connect(editMode, &QPushButton::clicked, &dialog, [&] {
+        editing = true;
+        updateMode();
+        title->setFocus();
+    });
     QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
     qint64 savedId = 0;
     QObject::connect(save, &QPushButton::clicked, &dialog, [&] {
+        if (!editing) return;
         publication={isbn->text().trimmed(),publisher->text().trimmed(),date->text().trimmed(),summary->toPlainText().trimmed()};
         const auto result = service.save(before, title->text(), author->text(), category->currentData().toString(), total->value(), savedId, active->currentIndex()==0 ? 1 : 0, canEditPublication?&publication:nullptr);
         if (!result.isEmpty()) { error->setText(result); return; }

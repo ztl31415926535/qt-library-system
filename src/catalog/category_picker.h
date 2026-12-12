@@ -45,8 +45,10 @@ public:
             auto *item=tree->itemAt(point); QString path=item?item->data(0,Qt::UserRole).toString():QString();
             if(path=="#none")path.clear();
             QMenu menu; auto *add=menu.addAction(QStringLiteral("新增分类"));
-            auto *child=menu.addAction(QStringLiteral("新增子分类")); auto *rename=menu.addAction(QStringLiteral("重命名"));auto *remove=menu.addAction(QStringLiteral("删除分类"));
-            child->setEnabled(!path.isEmpty());rename->setEnabled(!path.isEmpty());remove->setEnabled(!path.isEmpty());
+            if(item) tree->setCurrentItem(item); else {tree->clearSelection();tree->setCurrentItem(nullptr);}
+            auto *child=path.isEmpty()?nullptr:menu.addAction(QStringLiteral("新增子分类"));
+            auto *rename=path.isEmpty()?nullptr:menu.addAction(QStringLiteral("重命名"));
+            auto *remove=path.isEmpty()?nullptr:menu.addAction(QStringLiteral("删除分类"));
             auto *action=menu.exec(tree->viewport()->mapToGlobal(point)); if(!action)return;
             QString error;
             if(action==remove){if(QMessageBox::question(&dialog,QStringLiteral("删除分类"),QStringLiteral("删除 %1？有图书或子分类时不能删除。").arg(path))!=QMessageBox::Yes)return;error=service.deleteCategory(path);}

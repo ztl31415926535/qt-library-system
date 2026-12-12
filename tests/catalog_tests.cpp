@@ -1,5 +1,6 @@
 #include "dialogs.h"
 #include "catalog.h"
+#include "category_picker.h"
 #include "database.h"
 #include "pages.h"
 #include <QCheckBox>
@@ -261,6 +262,14 @@ private slots:
         QTimer::singleShot(0, this, [&] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
             QVERIFY(dialog);
+            QVERIFY(widget<QLineEdit>(dialog, "bookTitle")->isReadOnly());
+            QVERIFY(widget<QSpinBox>(dialog, "bookTotal")->isReadOnly());
+            QVERIFY(!widget<QComboBox>(dialog, "bookActive")->isEnabled());
+            QVERIFY(widget<QPushButton>(dialog, "saveBook")->isHidden());
+            screenshot(dialog, QStringLiteral("catalog-readonly"));
+            widget<QPushButton>(dialog, "editMode")->click();
+            QVERIFY(!widget<QLineEdit>(dialog, "bookTitle")->isReadOnly());
+            QVERIFY(widget<QComboBox>(dialog, "bookActive")->isEnabled());
             widget<QSpinBox>(dialog, "bookTotal")->setValue(7);
             widget<QPushButton>(dialog, "saveBook")->click();
         });
@@ -316,6 +325,38 @@ private slots:
         widget<QPushButton>(page.get(), "toggleBook")->click();
         QVERIFY(!book(id).active);
         QCOMPARE(widget<QPushButton>(page.get(), "toggleBook")->text(), QStringLiteral("重新上架"));
+    }
+    void categoryContextMenuTargets()
+    {
+        QVERIFY(Service(true, db).addCategory(QStringLiteral("历史")).isEmpty());
+        CategoryPicker picker;
+        QTimer::singleShot(0, this, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            auto *tree = dialog->findChild<QTreeWidget *>("categoryTree");
+            QVERIFY(tree);
+            const auto checkMenu = [&](const QPoint &point, int count) {
+                QStringList labels;
+                QTimer::singleShot(0, this, [&] {
+                    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                    if (menu) {
+                        for (auto *action : menu->actions()) labels << action->text();
+                        menu->close();
+                    }
+                });
+                tree->customContextMenuRequested(point);
+                QCOMPARE(labels.size(), count);
+                QCOMPARE(labels.first(), QStringLiteral("新增分类"));
+                QCOMPARE(labels.contains(QStringLiteral("新增子分类")), count == 4);
+            };
+            checkMenu(tree->visualItemRect(tree->topLevelItem(2)).center(), 4);
+            // Even with a previously selected category, empty space targets no category.
+            checkMenu(QPoint(10, tree->viewport()->height() - 10), 1);
+            checkMenu(tree->visualItemRect(tree->topLevelItem(0)).center(), 1);
+            checkMenu(tree->visualItemRect(tree->topLevelItem(1)).center(), 1);
+            dialog->reject();
+        });
+        picker.showPopup();
     }
     void publicationAndFuzzySearch()
     {
