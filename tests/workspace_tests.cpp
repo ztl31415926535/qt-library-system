@@ -8,10 +8,12 @@
 #include "reader/catalog_data.h"
 #include "reader/book_detail.h"
 #include "reader/catalog_import.h"
+#include "services/service.h"
 
 #include <QCalendarWidget>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateEdit>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -407,7 +409,7 @@ void seedLoan(QSqlDatabase db, qint64 readerId, qint64 bookId,
                                  "VALUES(?, ?, ?, ?, ?)"));
     query.addBindValue(readerId);
     query.addBindValue(bookId);
-    query.addBindValue(borrowed.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+    query.addBindValue(borrowed.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")));
     query.addBindValue(due.toString(Qt::ISODate));
     query.addBindValue(returned.isValid() ? returned.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) : QVariant());
     QVERIFY2(query.exec(), qPrintable(query.lastError().text()));
@@ -426,6 +428,49 @@ void checkOverview(QWidget &window, const QString &name, const QString &expected
     auto *label = window.findChild<QLabel *>(name);
     QVERIFY(label);
     QTRY_COMPARE(label->text(), expected);
+}
+
+void exportCsv(QWidget &window, const QString &buttonName, const QString &path)
+{
+    const auto ready = [&]()
+    {
+        for (auto *button : window.findChildren<QPushButton *>(buttonName))
+        {
+            if (button->isVisible() && button->isEnabled())
+            {
+                return button;
+            }
+        }
+        return static_cast<QPushButton *>(nullptr);
+    };
+    QPushButton *button = nullptr;
+    QTRY_VERIFY2((button = ready()), qPrintable(buttonName));
+    bool usedDialog = false;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &window, [&]
+    {
+        if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget()))
+        {
+            usedDialog = true;
+            dialog->setDirectory(QFileInfo(path).absolutePath());
+            dialog->selectFile(QFileInfo(path).fileName());
+            static_cast<QDialog *>(dialog)->accept();
+            if (dialog->isVisible())
+            {
+                dialog->reject();
+            }
+        }
+    });
+    timer.start(0);
+    button->click();
+    QVERIFY(usedDialog);
+}
+
+QByteArray readExport(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
 }
 
@@ -579,6 +624,253 @@ private slots:
         ReaderUi::BookDetail absent(db.connection,*login.session,{},[]{},[](qint64){},[]{});
         absent.load(id);QVERIFY(!absent.findChild<QPushButton*>("favoriteBook")->isEnabled());
     }
+
+    void overviewStatisticsUseBusinessDatesAndSeparateUnits()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        TestDatabase db(directory.filePath(QStringLiteral("statistics.db")));
+        QVERIFY(db.connection.open());
+        checkSuccess(initializeLocalSchema(db.connection));
+        const auto admin = Accounts::login(db.connection, QStringLiteral("admin"), QStringLiteral("admin"));
+        const auto reader = Accounts::login(db.connection, samplePassword, samplePassword);
+        QVERIFY(admin.session && reader.session && reader.session->readerId);
+        const auto readerId = *reader.session->readerId;
+
+        const auto literature = QStringLiteral("文学");
+        Catalog::Service catalog(true, db.connection);
+        checkSuccess(catalog.addCategory(literature));
+        qint64 popular = 0;
+        qint64 uncategorized = 0;
+        qint64 retired = 0;
+        checkSuccess(catalog.save(nullptr, QStringLiteral("热门书"), QStringLiteral("甲"), literature, 3, popular));
+        checkSuccess(catalog.save(nullptr, QStringLiteral("未分类图书"), QStringLiteral("乙"), {}, 2, uncategorized));
+        checkSuccess(catalog.save(nullptr, QStringLiteral("已下架的书"), QStringLiteral("丙"), {}, 8, retired));
+
+        const auto now = QDateTime::currentDateTimeUtc();
+        const auto beijing = QTimeZone::fromSecondsAheadOfUtc(8 * 3600);
+        const auto today = now.toTimeZone(beijing).date();
+        const auto first = today.addDays(-3);
+        const auto start = first.startOfDay(beijing).toUTC();
+        const auto end = first.addDays(1).startOfDay(beijing).toUTC();
+        seedLoan(db.connection, readerId, popular, start.addMSecs(-1), today.addDays(-1));
+        seedLoan(db.connection, readerId, popular, start, today.addDays(25), start.addSecs(1));
+        seedLoan(db.connection, readerId, popular, end.addMSecs(-1), today.addDays(25), end.addSecs(1));
+        seedLoan(db.connection, readerId, uncategorized, end, today);
+        seedLoan(db.connection, readerId, retired, start.addSecs(1), today.addDays(-2), start.addSecs(2));
+        QVector<Catalog::Book> books;
+        checkSuccess(catalog.list({}, books));
+        const auto retiredBook = std::find_if(books.cbegin(), books.cend(), [retired](const auto &book)
+        {
+            return book.id == retired;
+        });
+        QVERIFY(retiredBook != books.cend());
+        checkSuccess(catalog.setActive(*retiredBook, false));
+
+        QSqlQuery hold(db.connection);
+        QVERIFY(hold.prepare(QStringLiteral(
+            "INSERT INTO reservations(reader_id, book_id, requested_at, status, expires_at) VALUES(?, ?, ?, ?, ?)")));
+        const auto addHold = [&](qint64 book, const QString &status, const QDateTime &until)
+        {
+            hold.bindValue(0, readerId);
+            hold.bindValue(1, book);
+            hold.bindValue(2, start.toString(Qt::ISODateWithMs));
+            hold.bindValue(3, status);
+            hold.bindValue(4, until.isValid() ? until.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")) : QVariant());
+            QVERIFY2(hold.exec(), qPrintable(hold.lastError().text()));
+        };
+        addHold(popular, QStringLiteral("ready"), now.addDays(1));
+        addHold(uncategorized, QStringLiteral("ready"), now.addDays(-1));
+        addHold(uncategorized, QStringLiteral("waiting"), {});
+
+        const auto result = Overview::readSnapshot(db.connection, *admin.session, now, {first, first});
+        QVERIFY2(result.data.has_value(), qPrintable(result.error));
+        const auto &stats = *result.data;
+        QCOMPARE(stats.bookTitles, 2);
+        QCOMPARE(stats.collection, 5);
+        QCOMPARE(stats.openLoans, 2);
+        QCOMPARE(stats.overdueLoans, 1);
+        QCOMPARE(stats.dueSoon, 2);
+        QCOMPARE(stats.availableCopies, 2);
+        QCOMPARE(stats.borrowedCopies, 2);
+        QCOMPARE(stats.reservedCopies, 1);
+        QCOMPARE(stats.categories.size(), 2);
+        QStringList categories;
+        for (const auto &category : stats.categories)
+        {
+            QCOMPARE(category.titles, 1);
+            categories.append(category.name);
+        }
+        QVERIFY(categories.contains(QStringLiteral("文学")) && categories.contains(QStringLiteral("未分类")));
+        QCOMPARE(stats.periodLoans, 3);
+        QCOMPARE(stats.trend.size(), 1);
+        QCOMPARE(stats.trend.first().first, first);
+        QCOMPARE(stats.trend.first().loans, 3);
+        QCOMPARE(stats.popular.size(), 2);
+        QCOMPARE(stats.popular.at(0).id, popular);
+        QCOMPARE(stats.popular.at(0).loans, 2);
+        QCOMPARE(stats.popular.at(1).id, retired);
+        QCOMPARE(stats.popular.at(1).loans, 1);
+
+        const auto wide = Overview::readSnapshot(db.connection, *admin.session, now, {today.addDays(-29), today});
+        QVERIFY2(wide.data.has_value(), qPrintable(wide.error));
+        QCOMPARE(wide.data->trend.first().first, today.addDays(-29));
+        QCOMPARE(wide.data->trend.last().last, today);
+        QCOMPARE(wide.data->trend.size(), 10);
+        QCOMPARE(wide.data->periodLoans, 5);
+        qint64 trendTotal = 0;
+        for (const auto &bucket : wide.data->trend)
+        {
+            trendTotal += bucket.loans;
+        }
+        QCOMPARE(trendTotal, wide.data->periodLoans);
+        const auto invalid = Overview::readSnapshot(db.connection, *admin.session, now, {today, first});
+        QVERIFY(!invalid.data && !invalid.error.isEmpty());
+    }
+
+    void csvExportHonorsFiltersAndRoles()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        TestDatabase db(directory.filePath(QStringLiteral("exports.db")));
+        QVERIFY(db.connection.open());
+        checkSuccess(initializeLocalSchema(db.connection));
+        addReaderB(db.connection);
+        const auto readerA = Accounts::login(db.connection, samplePassword, samplePassword);
+        const auto readerB = Accounts::login(db.connection, QStringLiteral("relay-reader-b"),
+                                             QStringLiteral("relay-password-b"));
+        QVERIFY(readerA.session && readerA.session->readerId && readerB.session && readerB.session->readerId);
+        auto forgedAdmin = *readerA.session;
+        forgedAdmin.role = Accounts::Role::Admin;
+        QVector<Circulation::ReservationExportRecord> reservations;
+        QVERIFY(!Circulation::queryReservationRecords(db.connection, forgedAdmin, {}, reservations).isEmpty());
+        QVERIFY(reservations.isEmpty());
+
+        const auto specialTitle = QStringLiteral("中文,双引号\"和\n换行");
+        const auto quotedTitle = QStringLiteral("\"中文,双引号\"\"和\n换行\"");
+        const auto returnedTitle = QStringLiteral("甲已归还的书");
+        const auto otherTitle = QStringLiteral("=乙的书");
+        Catalog::Service catalog(true, db.connection);
+        qint64 special = 0;
+        qint64 returned = 0;
+        qint64 other = 0;
+        checkSuccess(catalog.save(nullptr, specialTitle, QStringLiteral("甲作者"), {}, 3, special));
+        checkSuccess(catalog.save(nullptr, returnedTitle, QStringLiteral("甲作者"), {}, 3, returned));
+        checkSuccess(catalog.save(nullptr, otherTitle, QStringLiteral("乙作者"), {}, 3, other));
+        const auto now = QDateTime::currentDateTimeUtc();
+        const auto today = now.toOffsetFromUtc(8 * 3600).date();
+        seedLoan(db.connection, *readerA.session->readerId, special, now.addDays(-3), today.addDays(-1));
+        seedLoan(db.connection, *readerA.session->readerId, returned, now.addDays(-2), today.addDays(20), now.addDays(-1));
+        seedLoan(db.connection, *readerB.session->readerId, other, now.addDays(-4), today.addDays(20));
+        QSqlQuery seed(db.connection);
+        QVERIFY(seed.prepare(QStringLiteral(
+            "INSERT INTO reservations(reader_id, book_id, requested_at, status) VALUES(?, ?, ?, ?)")));
+        const auto addReservation = [&](qint64 reader, qint64 book, const QString &status)
+        {
+            seed.bindValue(0, reader);
+            seed.bindValue(1, book);
+            seed.bindValue(2, now.addDays(-5).toString(Qt::ISODateWithMs));
+            seed.bindValue(3, status);
+            QVERIFY2(seed.exec(), qPrintable(seed.lastError().text()));
+        };
+        addReservation(*readerA.session->readerId, special, QStringLiteral("fulfilled"));
+        addReservation(*readerA.session->readerId, returned, QStringLiteral("cancelled"));
+        addReservation(*readerB.session->readerId, other, QStringLiteral("fulfilled"));
+
+        LibraryWindow window(directory.path());
+        window.resize(1440, 900);
+        window.show();
+        login(window, QStringLiteral("admin"), QStringLiteral("admin"));
+        QTRY_VERIFY(window.findChild<QListWidget *>("roleNavigation"));
+
+        const auto day = today.addDays(-3);
+        auto *from = window.findChild<QDateEdit *>("overviewDateFrom");
+        auto *to = window.findChild<QDateEdit *>("overviewDateTo");
+        QVERIFY(from && to);
+        from->setDate(day);
+        to->setDate(day);
+        QVERIFY(!isActionEnabled(window, QStringLiteral("exportStatisticsCsv")));
+        clickVisible(window, QStringLiteral("overviewApplyDates"));
+        const auto statisticsPath = directory.filePath(QStringLiteral("统计.csv"));
+        exportCsv(window, QStringLiteral("exportStatisticsCsv"), statisticsPath);
+        const auto statistics = QString::fromUtf8(readExport(statisticsPath));
+        const auto date = day.toString(Qt::ISODate);
+        QVERIFY(statistics.contains(QStringLiteral("日期范围,%1,%1,,借阅总次数,,,1,次\r\n").arg(date)));
+        QVERIFY(statistics.contains(QStringLiteral("借阅趋势,%1,%1,,借阅次数,,,1,次\r\n").arg(date)));
+        QVERIFY(statistics.contains(QStringLiteral("热门书明细,%1,%1,%2,%3").arg(date).arg(special).arg(quotedTitle)));
+        QVERIFY(statistics.contains(QStringLiteral("未分类,,,3,种\r\n")));
+        QVERIFY(statistics.contains(QStringLiteral("借出未还,,,2,册\r\n")));
+        QVERIFY(!statistics.contains(returnedTitle) && !statistics.contains(otherTitle));
+
+        QVERIFY(goToPage(window, QStringLiteral("loans")));
+        auto *search = window.findChild<QLineEdit *>("loanSearch");
+        auto *loanFilter = window.findChild<QComboBox *>("loanStateFilter");
+        QVERIFY(search && loanFilter);
+        search->setText(QStringLiteral("0001"));
+        loanFilter->setCurrentIndex(1);
+        const auto adminLoansPath = directory.filePath(QStringLiteral("管理员借阅.csv"));
+        exportCsv(window, QStringLiteral("exportLoansCsv"), adminLoansPath);
+        const auto adminLoanData = readExport(adminLoansPath);
+        QVERIFY(adminLoanData.startsWith(QByteArray::fromHex("efbbbf")));
+        const auto adminLoans = QString::fromUtf8(adminLoanData);
+        QVERIFY(adminLoans.contains(QStringLiteral("借阅编号,图书,读者,借书证号,")));
+        QVERIFY(adminLoans.contains(quotedTitle) && adminLoans.contains(QStringLiteral(",0001,")));
+        QVERIFY(!adminLoans.contains(returnedTitle) && !adminLoans.contains(otherTitle));
+        QVERIFY(adminLoans.endsWith(QStringLiteral("已逾期\r\n")));
+
+        auto *tabs = window.findChild<QTabWidget *>("circulationTabs");
+        QVERIFY(tabs && tabs->count() == 3);
+        tabs->setCurrentIndex(1);
+        const auto overduePath = directory.filePath(QStringLiteral("逾期.csv"));
+        exportCsv(window, QStringLiteral("exportOverdueCsv"), overduePath);
+        const auto overdue = QString::fromUtf8(readExport(overduePath));
+        QVERIFY(overdue.contains(QStringLiteral("逾期天数\r\n")) && overdue.contains(quotedTitle));
+        QVERIFY(!overdue.contains(otherTitle));
+
+        tabs->setCurrentIndex(2);
+        auto *filter = window.findChild<QComboBox *>("reservationStateFilter");
+        QVERIFY(filter);
+        filter->setCurrentIndex(3);
+        const auto adminReservationsPath = directory.filePath(QStringLiteral("管理员预约.csv"));
+        exportCsv(window, QStringLiteral("exportReservationsCsv"), adminReservationsPath);
+        const auto adminReservations = QString::fromUtf8(readExport(adminReservationsPath));
+        QVERIFY(adminReservations.contains(QStringLiteral("读者,借书证号\r\n")));
+        QVERIFY(adminReservations.contains(quotedTitle));
+        QVERIFY(adminReservations.contains(QStringLiteral(",'=乙的书,已取书,")));
+        QVERIFY(adminReservations.contains(QStringLiteral(",2026002\r\n")));
+        QVERIFY(!adminReservations.contains(returnedTitle));
+
+        logout(window);
+        login(window, samplePassword, samplePassword);
+        QTRY_VERIFY(visibleChild<QWidget>(window, QStringLiteral("readerHome")));
+        QVERIFY(!window.findChild<QPushButton *>("exportStatisticsCsv"));
+        QVERIFY(goToPage(window, QStringLiteral("profile")));
+        clickVisible(window, QStringLiteral("profileOpenLoans"));
+        const auto readerLoansPath = directory.filePath(QStringLiteral("读者借阅.csv"));
+        exportCsv(window, QStringLiteral("exportLoansCsv"), readerLoansPath);
+        const auto readerLoans = QString::fromUtf8(readExport(readerLoansPath));
+        QVERIFY(readerLoans.contains(quotedTitle) && readerLoans.contains(returnedTitle));
+        QVERIFY(!readerLoans.contains(otherTitle) && !readerLoans.contains(QStringLiteral("借书证号")));
+
+        QVERIFY(goToPage(window, QStringLiteral("profile")));
+        clickVisible(window, QStringLiteral("profileOpenReservations"));
+        filter = window.findChild<QComboBox *>("reservationStateFilter");
+        QVERIFY(filter);
+        filter->setCurrentIndex(3);
+        const auto readerReservationsPath = directory.filePath(QStringLiteral("读者预约.csv"));
+        exportCsv(window, QStringLiteral("exportReservationsCsv"), readerReservationsPath);
+        const auto readerReservations = QString::fromUtf8(readExport(readerReservationsPath));
+        QVERIFY(readerReservations.contains(quotedTitle));
+        QVERIFY(!readerReservations.contains(otherTitle) && !readerReservations.contains(returnedTitle));
+        QVERIFY(!readerReservations.contains(QStringLiteral("借书证号")));
+
+        QVERIFY(seed.exec(QStringLiteral("UPDATE users SET is_active = 0 WHERE username = '123456'")));
+        const auto deniedPath = directory.filePath(QStringLiteral("停用后不能导出.csv"));
+        exportCsv(window, QStringLiteral("exportReservationsCsv"), deniedPath);
+        QVERIFY(!QFileInfo::exists(deniedPath));
+        QVERIFY(!isActionEnabled(window, QStringLiteral("exportReservationsCsv")));
+    }
+
     void rolesOverviewDiscoveryAndResponsiveLayout()
     {
         QTemporaryDir directory;
@@ -666,6 +958,37 @@ private slots:
         checkOverview(window, QStringLiteral("overviewOpenLoans"), QStringLiteral("2"));
         checkOverview(window, QStringLiteral("overviewActiveReaders"), QStringLiteral("2"));
         checkOverview(window, QStringLiteral("overviewDueSoon"), QStringLiteral("2"));
+        checkOverview(window, QStringLiteral("overviewBookTitles"), QStringLiteral("6"));
+        checkOverview(window, QStringLiteral("overviewOverdueLoans"), QStringLiteral("1"));
+        auto *from = window.findChild<QDateEdit *>("overviewDateFrom");
+        auto *to = window.findChild<QDateEdit *>("overviewDateTo");
+        auto *popular = window.findChild<QTableView *>("overviewPopularBooks");
+        auto *stock = window.findChild<QTableView *>("overviewStockDistribution");
+        QVERIFY(from && to && popular && stock);
+        const auto date = now.addDays(-2).toOffsetFromUtc(8 * 3600).date();
+        from->setDate(date);
+        to->setDate(date);
+        clickVisible(window, QStringLiteral("overviewApplyDates"));
+        checkOverview(window, QStringLiteral("overviewPeriodLoans"), QStringLiteral("共 1 次"));
+        QTRY_COMPARE(popular->model()->rowCount(), 1);
+        QCOMPARE(popular->model()->index(0, 0).data().toString(), QStringLiteral("平凡的世界"));
+        QCOMPARE(popular->model()->index(0, 3).data().toString(), QStringLiteral("1"));
+        QCOMPARE(stock->model()->rowCount(), 3);
+        QCOMPARE(stock->model()->index(0, 1).data().toString(), QStringLiteral("24"));
+        QCOMPARE(stock->model()->index(1, 1).data().toString(), QStringLiteral("2"));
+        QCOMPARE(stock->model()->index(2, 1).data().toString(), QStringLiteral("0"));
+        from->setDate(date.addDays(1));
+        clickVisible(window, QStringLiteral("overviewApplyDates"));
+        auto *overviewError = window.findChild<QLabel *>("overviewError");
+        QVERIFY(overviewError && overviewError->isVisible());
+        checkOverview(window, QStringLiteral("overviewPeriodLoans"), QStringLiteral("共 1 次"));
+        from->setDate(date);
+        clickVisible(window, QStringLiteral("overviewApplyDates"));
+        QTRY_VERIFY(!overviewError->isVisible());
+        window.resize(1024, 640);
+        QTRY_VERIFY(window.findChild<QLabel *>("overviewBookTitles")->isVisible());
+        QTRY_VERIFY(window.findChild<QLabel *>("overviewOverdueLoans")->isVisible());
+        window.resize(1440, 900);
         auto *recentLoans = window.findChild<QTableView *>("overviewRecentLoans");
         QVERIFY(recentLoans);
         QCOMPARE(recentLoans->model()->rowCount(), 3);
@@ -687,7 +1010,7 @@ private slots:
         QCOMPARE(navigation->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("loans"));
         auto *tabs = window.findChild<QTabWidget *>("circulationTabs");
         QVERIFY(tabs);
-        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->count(), 3);
         tabs->setCurrentIndex(1);
         auto *overdue = window.findChild<QTableView *>("overdueTable");
         QVERIFY(overdue && overdue->isVisible());
@@ -1594,6 +1917,7 @@ private slots:
 
 int main(int argc, char **argv)
 {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     const auto fontPath = qEnvironmentVariable("CATALOG_TEST_FONT");
     if (!fontPath.isEmpty())

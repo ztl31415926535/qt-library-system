@@ -1,7 +1,9 @@
 #include "../pages.h"
 #include "../ui_visuals.h"
 #include "../accounts/authentication.h"
+#include "../shared/csv_export.h"
 #include "circulation.h"
+#include "changes.h"
 #include "page.h"
 #include "../reader/record_cover.h"
 #include "../services/reader_events.h"
@@ -107,6 +109,8 @@ public:
         }
         auto *refresh = new QPushButton(QStringLiteral("刷新记录"));
         stateFilter = new QComboBox;
+        stateFilter->setObjectName(QStringLiteral("loanStateFilter"));
+        stateFilter->setAccessibleName(QStringLiteral("借阅状态"));
         stateFilter->addItems({QStringLiteral("全部记录"),QStringLiteral("未归还"),QStringLiteral("已归还"),QStringLiteral("已逾期")});
         tools->addWidget(stateFilter);
         connect(stateFilter,&QComboBox::currentIndexChanged,this,[this]{render();});
@@ -126,6 +130,26 @@ public:
                 }
             }
             LibraUi::setFeedback(status, QStringLiteral("当前筛选结果中没有即将到期或逾期记录。"));
+        });
+        exportButton = new QPushButton(QStringLiteral("导出 CSV"));
+        exportButton->setObjectName(QStringLiteral("exportLoansCsv"));
+        tools->addWidget(exportButton);
+        connect(exportButton, &QPushButton::clicked, this, [this]
+        {
+            const auto path = CsvExport::choosePath(this, QStringLiteral("借阅记录"));
+            if (path.isEmpty())
+            {
+                return;
+            }
+            reload();
+            if (!loadError.isEmpty())
+            {
+                return;
+            }
+            const auto error = CsvExport::writeTable(path, *table);
+            LibraUi::setFeedback(status, error.isEmpty()
+                ? QStringLiteral("已导出 %1 条借阅记录。").arg(model->rowCount()) : error,
+                error.isEmpty() ? QStringLiteral("success") : QStringLiteral("error"));
         });
 
         table = new QTableView;
@@ -218,6 +242,16 @@ public:
         connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]
         {
             updateActions();
+        });
+        Circulation::onCirculationChanged(database, this, [this]
+        {
+            const bool showSuccess = status->property("tone").toString() == QStringLiteral("success");
+            const auto message = status->text();
+            reload();
+            if (showSuccess && loadError.isEmpty())
+            {
+                LibraUi::setFeedback(status, message, QStringLiteral("success"));
+            }
         });
         reload();
     }
@@ -358,6 +392,7 @@ private:
         {
             discovery->setVisible(loadError.isEmpty() && records.isEmpty());
         }
+        exportButton->setEnabled(loadError.isEmpty());
         updateActions();
     }
 
@@ -419,6 +454,7 @@ private:
     QTableView *table = nullptr;
     QStandardItemModel *model = nullptr;
     QLabel *status = nullptr;
+    QPushButton *exportButton = nullptr;
     QPushButton *giveBack = nullptr;
     QPushButton *renew = nullptr;
     QPushButton *discovery = nullptr;

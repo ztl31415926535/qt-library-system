@@ -6,9 +6,11 @@
 #include "catalog/discovery.h"
 #include "database.h"
 #include "import/import_page.h"
+#include "loans/changes.h"
 #include "loans/circulation.h"
 #include "loans/page.h"
 #include "loans/reader_history.h"
+#include "loans/stock.h"
 #include "overview/overview.h"
 #include "pages.h"
 #include "reader/assistant.h"
@@ -47,6 +49,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <limits>
 #include <memory>
 #include <optional>
 
@@ -603,8 +606,32 @@ private:
         {
             return Circulation::refreshCatalog(database, session);
         };
+        catalogActions.readStock = [database, session](const QVector<qint64> &ids, QHash<qint64, Catalog::StockView> &output)
+        {
+            output.clear();
+            QHash<qint64, Circulation::StockBreakdown> breakdowns;
+            const auto error = Circulation::listStockBreakdowns(database, session, ids, breakdowns);
+            if (!error.isEmpty())
+            {
+                return error;
+            }
+            QHash<qint64, Catalog::StockView> stocks;
+            for (const auto id : ids)
+            {
+                const auto stock = breakdowns.constFind(id);
+                if (stock == breakdowns.cend() || stock->total > std::numeric_limits<int>::max())
+                {
+                    return QStringLiteral("库存明细不完整或已变化，请刷新后重试。");
+                }
+                stocks.insert(id, {static_cast<int>(stock->total), static_cast<int>(stock->available),
+                                   static_cast<int>(stock->onLoan), static_cast<int>(stock->reserved)});
+            }
+            output = std::move(stocks);
+            return QString();
+        };
         if (isAdmin)
         {
+            catalogActions.dataChanged = [database] { Circulation::notifyCirculationChanged(database); };
             catalogActions.importCatalog = [session](QWidget *parent) {
                 QDialog dialog(parent);
                 dialog.setWindowTitle(QStringLiteral("CSV 图书导入"));
@@ -619,6 +646,7 @@ private:
             tabs->setObjectName(QStringLiteral("circulationTabs"));
             tabs->addTab(createLoansPage(database, session), QStringLiteral("借阅记录"));
             tabs->addTab(createServicesPage(database, session), QStringLiteral("逾期查询"));
+            tabs->addTab(createReservationsPage(database, session), QStringLiteral("预约记录"));
             connect(tabs, &QTabWidget::currentChanged, tabs, [tabs]
             {
                 refreshCirculation(tabs->currentWidget());

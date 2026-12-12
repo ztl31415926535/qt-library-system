@@ -236,7 +236,7 @@ QString renewLoan(QSqlDatabase database, const Session &session, qint64 loanId)
         return databaseError;
     }
     query.finish();
-    return transaction.commit();
+    return transaction.commitAndNotify();
 }
 
 QString reserveBook(QSqlDatabase database, const Session &session, qint64 bookId)
@@ -292,7 +292,7 @@ QString reserveBook(QSqlDatabase database, const Session &session, qint64 bookId
         return databaseError;
     }
     query.finish();
-    return transaction.commit();
+    return transaction.commitAndNotify();
 }
 
 QString cancelReservation(QSqlDatabase database, const Session &session, qint64 reservationId)
@@ -339,7 +339,7 @@ QString cancelReservation(QSqlDatabase database, const Session &session, qint64 
     {
         return error;
     }
-    return transaction.commit();
+    return transaction.commitAndNotify();
 }
 
 QString listOverdueLoans(QSqlDatabase database, const Accounts::Session &session, QVector<LoanRecord> &records)

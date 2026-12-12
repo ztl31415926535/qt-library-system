@@ -76,6 +76,7 @@ add_executable(qt-library-system
     src/shared/circulation_types.h
     src/shared/circulation_support.h
     src/shared/circulation_support.cpp
+    src/shared/csv_export.cpp
 )
 
 target_include_directories(qt-library-system PRIVATE src)

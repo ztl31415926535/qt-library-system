@@ -45,6 +45,8 @@ public:
         return {};
     }
 
+    QString commitAndNotify();
+
 private:
     QSqlDatabase &connection;
     bool active;
@@ -53,7 +55,6 @@ private:
 struct BookState
 {
     qint64 id;
-    int total = 0;
     int available = 0;
     bool active = false;
 };

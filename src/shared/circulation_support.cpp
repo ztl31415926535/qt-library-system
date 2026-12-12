@@ -1,6 +1,18 @@
 #include "circulation_support.h"
+#include "stock_queries.h"
+#include "../loans/changes.h"
 #include <QTimeZone>
 namespace Circulation::Detail {
+QString Transaction::commitAndNotify()
+{
+    const auto error = commit();
+    if (error.isEmpty())
+    {
+        notifyCirculationChanged(connection);
+    }
+    return error;
+}
+
 bool execute(DatabaseQuery &query, const QString &sql, const QVariantList &values)
 {
     query.finish();
@@ -41,7 +53,7 @@ QString lockReader(QSqlDatabase database, const Session &session)
 QString lockBook(QSqlDatabase database, BookState &book)
 {
     DatabaseQuery query(database);
-    if (!execute(query, QStringLiteral("SELECT total_copies, is_active FROM books WHERE id = ? FOR UPDATE"), {book.id}))
+    if (!execute(query, QStringLiteral("SELECT is_active FROM books WHERE id = ? FOR UPDATE"), {book.id}))
     {
         return databaseError;
     }
@@ -49,8 +61,7 @@ QString lockBook(QSqlDatabase database, BookState &book)
     {
         return query.lastError().isValid() ? databaseError : QStringLiteral("图书不存在，请刷新列表。");
     }
-    book.total = query.value(0).toInt();
-    book.active = query.value(1).toBool();
+    book.active = query.value(0).toBool();
     return {};
 }
 
@@ -58,20 +69,22 @@ QString reconcileStock(QSqlDatabase database, BookState &book)
 {
     DatabaseQuery query(database);
     if (!execute(query, QStringLiteral("UPDATE reservations SET status = 'expired' WHERE book_id = ? "
-                                     "AND status = 'ready' AND expires_at <= UTC_TIMESTAMP(3)"), {book.id})
-        || !execute(query, QStringLiteral(
-            "SELECT (SELECT COUNT(*) FROM loans WHERE book_id = ? AND returned_at IS NULL) + "
-            "(SELECT COUNT(*) FROM reservations WHERE book_id = ? AND status = 'ready')"), {book.id, book.id})
-        || !query.next())
+                                     "AND status = 'ready' AND expires_at <= UTC_TIMESTAMP(3)"), {book.id}))
     {
         return databaseError;
     }
-    const qint64 free = book.total - query.value(0).toLongLong();
-    if (free < 0)
+    query.finish();
+    QHash<qint64, StockBreakdown> stock;
+    if (const auto error = StockQueries::read(database, {book.id}, true, stock); !error.isEmpty())
     {
-        return QStringLiteral("图书库存与借阅记录不一致，请联系管理员。");
+        return error;
     }
-    book.available = static_cast<int>(free);
+    const auto current = stock.constFind(book.id);
+    if (current == stock.cend())
+    {
+        return databaseError;
+    }
+    book.available = static_cast<int>(current->available);
     if (book.active && book.available > 0)
     {
         const QString allocate = QStringLiteral(

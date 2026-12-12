@@ -3,6 +3,7 @@
 
 #include <QSqlError>
 #include "../sqlcompat.h"
+#include "../shared/stock_queries.h"
 #include <QVariant>
 
 namespace Catalog
@@ -326,7 +327,10 @@ QString Repository::update(const Book &before, const Book &after) const
         }
     }
 
-    if (before.active && !after.active && (!isSqlite(db) || db.tables().contains("reservations")))
+    const bool resizing = before.total != after.total;
+    const bool checkingOffShelf = before.active && !after.active
+        && (!isSqlite(db) || db.tables().contains(QStringLiteral("reservations")));
+    if (resizing || checkingOffShelf)
     {
         DatabaseQuery guard(db);
         if (!guard.prepare(QStringLiteral("SELECT id FROM books WHERE id = ? FOR UPDATE")))
@@ -339,6 +343,10 @@ QString Repository::update(const Book &before, const Book &after) const
             return guard.lastError().isValid() ? failed(guard) : conflict;
         }
         guard.finish();
+    }
+    if (checkingOffShelf)
+    {
+        DatabaseQuery guard(db);
         if (!guard.prepare(QStringLiteral(
                 "SELECT EXISTS(SELECT 1 FROM loans WHERE book_id = ? AND returned_at IS NULL) OR "
                 "EXISTS(SELECT 1 FROM reservations WHERE book_id = ? "
@@ -358,9 +366,29 @@ QString Repository::update(const Book &before, const Book &after) const
         }
     }
 
-    const bool unchanged = before.title == after.title && before.author == after.author
-        && before.category == after.category && before.total == after.total
-        && before.available == after.available && before.active == after.active;
+    Book next = after;
+    if (resizing)
+    {
+        QHash<qint64, Circulation::StockBreakdown> stock;
+        if (const auto error = Circulation::StockQueries::read(db, {before.id}, true, stock); !error.isEmpty())
+        {
+            return error;
+        }
+        const auto current = stock.constFind(before.id);
+        if (current == stock.cend())
+        {
+            return conflict;
+        }
+        if (const auto error = Circulation::StockQueries::validateTotal(*current, next.total); !error.isEmpty())
+        {
+            return error;
+        }
+        next.available = static_cast<int>(next.total - current->onLoan - current->reserved);
+    }
+
+    const bool unchanged = before.title == next.title && before.author == next.author
+        && before.category == next.category && before.total == next.total
+        && before.available == next.available && before.active == next.active;
     QString sql = unchanged ? QStringLiteral("SELECT 1 FROM books")
                            : QStringLiteral("UPDATE books SET title=:title,author=:author,category=:category,"
                                             "total_copies=:total,available_copies=:available,is_active=:active");
@@ -380,7 +408,7 @@ QString Repository::update(const Book &before, const Book &after) const
     }
     if (!unchanged)
     {
-        bindBook(query, after);
+        bindBook(query, next);
     }
     query.bindValue(QStringLiteral(":id"), before.id);
     query.bindValue(QStringLiteral(":oldTitle"), before.title);

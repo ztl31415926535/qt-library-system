@@ -1,19 +1,25 @@
 #include "overview.h"
+#include "../loans/changes.h"
 #include "snapshot.h"
 
 #include "../accounts/authentication.h"
+#include "../shared/circulation_types.h"
+#include "../shared/csv_export.h"
 #include "../ui_visuals.h"
 
 #include <QApplication>
+#include <QDateEdit>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSqlDatabase>
@@ -22,17 +28,16 @@
 #include <QTableView>
 #include <QTimer>
 #include <QToolTip>
+#include <QtMath>
 
 #include <algorithm>
+#include <array>
 #include <utility>
 
 namespace Overview
 {
 namespace
 {
-const QStringList weekdays{QStringLiteral("周一"), QStringLiteral("周二"), QStringLiteral("周三"),
-                           QStringLiteral("周四"), QStringLiteral("周五"), QStringLiteral("周六"),
-                           QStringLiteral("周日")};
 const QColor secondaryColor(QStringLiteral("#52647B"));
 const QColor lineColor(QStringLiteral("#E8EDF4"));
 const QColor blue(QStringLiteral("#365E9D"));
@@ -46,7 +51,7 @@ const QString styles = QStringLiteral(R"(
     QLabel[overviewMuted="true"] { color: #52647B; }
     QLabel[overviewCaption="true"] { color: #52647B; font-size: 13px; }
     QLabel[overviewValue="true"] { font-size: 32px; font-weight: 600; }
-    QLabel#overviewWeekBadge { background: #EAF1FB; border-radius: 6px; color: #284E87; font-size: 12px; padding: 4px 11px; }
+    QLabel#overviewPeriodLoans { background: #EAF1FB; border-radius: 6px; color: #284E87; font-size: 12px; padding: 4px 11px; }
     QFrame#overviewInsight { background: #EAF1FB; border-radius: 10px; }
     QLabel#overviewError { color: #9C3944; font-size: 13px; }
     QPushButton[overviewAction="true"] {
@@ -165,7 +170,7 @@ public:
     Trend()
     {
         setObjectName(QStringLiteral("overviewTrend"));
-        setAccessibleName(QStringLiteral("本周借阅趋势"));
+        setAccessibleName(QStringLiteral("日期范围借阅趋势，单位为次"));
         setFocusPolicy(Qt::StrongFocus);
         setMouseTracking(true);
         setMinimumHeight(176);
@@ -173,21 +178,14 @@ public:
 
     void setData(const std::optional<Snapshot> &snapshot)
     {
-        counts = {};
-        highlight = -1;
+        buckets = snapshot ? snapshot->trend : QVector<TrendBucket>{};
         focusedDay = -1;
-        hasData = snapshot.has_value();
         QStringList descriptions;
-        if (snapshot)
+        for (int index = 0; index < buckets.size(); ++index)
         {
-            counts = snapshot->week;
-            highlight = snapshot->today.dayOfWeek() - 1;
-            for (int day = 0; day < static_cast<int>(counts.size()); ++day)
-            {
-                descriptions.append(detailFor(day));
-            }
+            descriptions.append(detailFor(index));
         }
-        setAccessibleDescription(hasData ? descriptions.join(QStringLiteral("，")) : QStringLiteral("暂不可用"));
+        setAccessibleDescription(buckets.isEmpty() ? QStringLiteral("暂不可用") : descriptions.join(QStringLiteral("，")));
         setToolTip(accessibleDescription());
         update();
     }
@@ -202,7 +200,7 @@ protected:
             painter.setPen(QPen(blue, 2));
             painter.drawRoundedRect(rect().adjusted(2, 2, -2, -2), 8, 8);
         }
-        if (!hasData)
+        if (buckets.isEmpty())
         {
             painter.setPen(secondaryColor);
             painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("趋势暂不可用"));
@@ -224,32 +222,38 @@ protected:
                              number(step * tick));
         }
 
-        const qreal column = plot.width() / 7;
+        const qreal column = plot.width() / buckets.size();
         const qreal barWidth = std::min<qreal>(44, column * 0.56);
-        for (int day = 0; day < static_cast<int>(counts.size()); ++day)
+        const auto labelStep = qMax(1, qCeil(37.0 / qMax(1.0, column)));
+        for (int index = 0; index < buckets.size(); ++index)
         {
-            const qreal x = plot.left() + column * (day + 0.5);
-            const qreal height = plot.height() * counts[day] / (4.0 * step);
+            const qreal x = plot.left() + column * (index + 0.5);
+            const qreal height = plot.height() * buckets.at(index).loans / (4.0 * step);
             if (height > 0)
             {
                 painter.setPen(Qt::NoPen);
-                painter.setBrush(day == highlight || day == focusedDay ? blue : QColor(QStringLiteral("#A9BEDA")));
+                painter.setBrush(index == focusedDay ? blue : QColor(QStringLiteral("#A9BEDA")));
                 painter.drawRoundedRect(QRectF(x - barWidth / 2, plot.bottom() - height, barWidth, height), 5, 5);
             }
-            painter.setPen(day == focusedDay ? blue : secondaryColor);
-            painter.drawText(QRectF(x - column / 2, plot.bottom() + 10, column, 22), Qt::AlignCenter, weekdays.at(day));
+            if (index % labelStep == 0)
+            {
+                painter.setPen(index == focusedDay ? blue : secondaryColor);
+                painter.drawText(QRectF(x - 20, plot.bottom() + 10, 40, 22), Qt::AlignCenter,
+                                 buckets.at(index).first.toString(QStringLiteral("M/d")));
+            }
         }
     }
 
     void keyPressEvent(QKeyEvent *event) override
     {
-        if (hasData && (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right))
+        if (!buckets.isEmpty() && (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right))
         {
             const int direction = event->key() == Qt::Key_Left ? -1 : 1;
-            const int current = focusedDay < 0 ? highlight : focusedDay;
-            focusedDay = (current + direction + 7) % 7;
+            const int count = static_cast<int>(buckets.size());
+            focusedDay = focusedDay < 0 ? (direction < 0 ? count - 1 : 0)
+                                       : (focusedDay + direction + count) % count;
             const auto plot = plotArea();
-            const QPoint anchor(qRound(plot.left() + plot.width() / 7 * (focusedDay + 0.5)), 12);
+            const QPoint anchor(qRound(plot.left() + plot.width() / count * (focusedDay + 0.5)), 12);
             QToolTip::showText(mapToGlobal(anchor), detailFor(focusedDay), this);
             update();
             event->accept();
@@ -262,9 +266,9 @@ protected:
     {
         const auto plot = plotArea();
         const auto x = event->position().x();
-        if (hasData && x >= plot.left() && x < plot.right())
+        if (!buckets.isEmpty() && x >= plot.left() && x < plot.right())
         {
-            focusedDay = static_cast<int>((x - plot.left()) / (plot.width() / 7));
+            focusedDay = static_cast<int>((x - plot.left()) * buckets.size() / plot.width());
             QToolTip::showText(event->globalPosition().toPoint(), detailFor(focusedDay), this);
             update();
         }
@@ -289,8 +293,12 @@ protected:
 private:
     qint64 tickStep() const
     {
-        const auto largest = *std::max_element(counts.begin(), counts.end());
-        return std::max<qint64>(1, (largest + 3) / 4);
+        qint64 largest = 0;
+        for (const auto &bucket : buckets)
+        {
+            largest = qMax(largest, bucket.loans);
+        }
+        return qMax<qint64>(1, (largest + 3) / 4);
     }
 
     QRectF plotArea() const
@@ -301,15 +309,150 @@ private:
         return QRectF(rect()).adjusted(std::max(40, labelWidth + 16), 13, -6, -40);
     }
 
-    QString detailFor(int day) const
+    QString detailFor(int index) const
     {
-        return QStringLiteral("%1 · 借出 %2 册次").arg(weekdays.at(day), number(counts[day]));
+        const auto &bucket = buckets.at(index);
+        const auto first = bucket.first.toString(Qt::ISODate);
+        const auto dates = bucket.last == bucket.first ? first
+            : QStringLiteral("%1 至 %2").arg(first, bucket.last.toString(Qt::ISODate));
+        return QStringLiteral("%1 借阅 %2 次").arg(dates, number(bucket.loans));
     }
 
-    std::array<qint64, 7> counts{};
-    int highlight = -1;
+    QVector<TrendBucket> buckets;
     int focusedDay = -1;
-    bool hasData = false;
+};
+
+QTableView *statisticsTable(const QStringList &headers, const char *name, QWidget *parent)
+{
+    auto *table = new QTableView(parent);
+    table->setObjectName(QString::fromLatin1(name));
+    auto *model = new QStandardItemModel(0, headers.size(), table);
+    model->setHorizontalHeaderLabels(headers);
+    table->setModel(model);
+    table->verticalHeader()->hide();
+    table->verticalHeader()->setDefaultSectionSize(28);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setAlternatingRowColors(true);
+    table->setMinimumHeight(148);
+    return table;
+}
+
+struct Slice
+{
+    QString name;
+    qint64 value;
+    QColor color;
+};
+
+class Pie final : public QWidget
+{
+public:
+    Pie()
+    {
+        setFixedSize(122, 122);
+    }
+
+    void setData(const QVector<Slice> &newSlices, qint64 newTotal, const QString &description)
+    {
+        slices = newSlices;
+        total = newTotal;
+        setAccessibleDescription(description);
+        setToolTip(description);
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QRect circle = rect().adjusted(4, 4, -4, -4);
+        if (total == 0)
+        {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(lineColor);
+            painter.drawEllipse(circle);
+            painter.setPen(secondaryColor);
+            painter.drawText(circle, Qt::AlignCenter, QStringLiteral("暂无数据"));
+            return;
+        }
+        painter.setPen(Qt::NoPen);
+        int usedAngle = 0;
+        qint64 used = 0;
+        for (const auto &slice : slices)
+        {
+            used += slice.value;
+            const int nextAngle = qRound(360.0 * 16 * used / total);
+            if (nextAngle > usedAngle)
+            {
+                painter.setBrush(slice.color);
+                painter.drawPie(circle, 90 * 16 - usedAngle, usedAngle - nextAngle);
+            }
+            usedAngle = nextAngle;
+        }
+    }
+
+private:
+    QVector<Slice> slices;
+    qint64 total = 0;
+};
+
+class Distribution final : public QWidget
+{
+public:
+    Distribution(const QString &name, const QString &unit, const char *object)
+        : unit(unit)
+    {
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto *frame = card();
+        layout->addWidget(frame);
+        auto *content = new QVBoxLayout(frame);
+        content->setContentsMargins(19, 15, 19, 14);
+        content->addWidget(label(name, "overviewHeading"));
+        content->addWidget(label(QStringLiteral("仅统计已上架图书 · 单位：%1").arg(unit), "overviewCaption"));
+        auto *row = new QHBoxLayout;
+        pie = new Pie;
+        pie->setAccessibleName(name);
+        row->addWidget(pie, 0, Qt::AlignVCenter);
+        auto *table = statisticsTable({QStringLiteral("项目"), QStringLiteral("数量（%1）").arg(unit),
+                                       QStringLiteral("占比")}, object, this);
+        legend = static_cast<QStandardItemModel *>(table->model());
+        row->addWidget(table, 1);
+        content->addLayout(row);
+    }
+
+    void setSlices(const QVector<Slice> &slices)
+    {
+        qint64 total = 0;
+        for (const auto &item : slices)
+        {
+            total += item.value;
+        }
+
+        QStringList descriptions;
+        legend->removeRows(0, legend->rowCount());
+        for (const auto &slice : slices)
+        {
+            QPixmap marker(12, 12);
+            marker.fill(slice.color);
+            auto *name = new QStandardItem(QIcon(marker), slice.name);
+            const auto quantity = number(slice.value);
+            const auto share = total > 0 ? QString::number(slice.value * 100.0 / total, 'f', 1) + QLatin1Char('%')
+                                         : QStringLiteral("—");
+            legend->appendRow({name, new QStandardItem(quantity), new QStandardItem(share)});
+            descriptions.append(QStringLiteral("%1 %2 %3").arg(slice.name, quantity, unit));
+        }
+        pie->setData(slices, total, descriptions.join(QStringLiteral("，")));
+    }
+
+private:
+    QString unit;
+    Pie *pie;
+    QStandardItemModel *legend;
 };
 
 class LoanStatus : public QStyledItemDelegate
@@ -431,6 +574,53 @@ private:
     QStandardItemModel loans{0, 5, this};
 };
 
+QString writeStatisticsCsv(const QString &path, const Snapshot &snapshot)
+{
+    const QStringList headings{QStringLiteral("统计项目"), QStringLiteral("开始日期（北京时间）"),
+        QStringLiteral("结束日期（北京时间）"), QStringLiteral("图书编号"), QStringLiteral("明细"),
+        QStringLiteral("作者"), QStringLiteral("分类"), QStringLiteral("数量"), QStringLiteral("单位")};
+    QList<QStringList> rows;
+    const auto addCount = [&rows](const QString &section, const QDate &first, const QDate &last,
+                                  const QString &detail, qint64 count, const QString &unit)
+    {
+        rows.append({section, first.toString(Qt::ISODate), last.toString(Qt::ISODate), {}, detail,
+                     {}, {}, QString::number(count), unit});
+    };
+    const auto summary = QStringLiteral("总览");
+    const auto copies = QStringLiteral("册");
+    const auto titles = QStringLiteral("种");
+    const auto times = QStringLiteral("次");
+    const auto &today = snapshot.today;
+    addCount(summary, today, today, QStringLiteral("馆藏总量"), snapshot.collection, copies);
+    addCount(summary, today, today, QStringLiteral("图书种数"), snapshot.bookTitles, titles);
+    addCount(summary, today, today, QStringLiteral("当前未归还"), snapshot.openLoans, copies);
+    addCount(summary, today, today, QStringLiteral("当前逾期"), snapshot.overdueLoans, copies);
+    addCount(summary, today, today, QStringLiteral("逾期或三日内到期"), snapshot.dueSoon, copies);
+    addCount(summary, today.addDays(-29), today, QStringLiteral("近30日有借阅读者"), snapshot.activeReaders,
+             QStringLiteral("人"));
+    addCount(QStringLiteral("日期范围"), snapshot.range.first, snapshot.range.last,
+             QStringLiteral("借阅总次数"), snapshot.periodLoans, times);
+    for (const auto &bucket : snapshot.trend)
+    {
+        addCount(QStringLiteral("借阅趋势"), bucket.first, bucket.last, QStringLiteral("借阅次数"), bucket.loans, times);
+    }
+    for (const auto &book : snapshot.popular)
+    {
+        rows.append({QStringLiteral("热门书明细"), snapshot.range.first.toString(Qt::ISODate),
+            snapshot.range.last.toString(Qt::ISODate), QString::number(book.id), book.title, book.author,
+            book.category.isEmpty() ? QStringLiteral("未分类") : book.category, QString::number(book.loans), times});
+    }
+    for (const auto &category : snapshot.categories)
+    {
+        addCount(QStringLiteral("馆藏分类"), today, today, category.name, category.titles, titles);
+    }
+    const auto stock = QStringLiteral("库存分布");
+    addCount(stock, today, today, QStringLiteral("可借"), snapshot.availableCopies, copies);
+    addCount(stock, today, today, QStringLiteral("借出未还"), snapshot.borrowedCopies, copies);
+    addCount(stock, today, today, QStringLiteral("预约预留"), snapshot.reservedCopies, copies);
+    return CsvExport::write(path, headings, rows);
+}
+
 class Page : public QScrollArea
 {
 public:
@@ -452,15 +642,27 @@ public:
         column->setSpacing(16);
         column->addWidget(makeHeading());
         column->addLayout(makeMetrics());
+        column->addWidget(makeDateFilter());
         middle = new QBoxLayout(QBoxLayout::LeftToRight);
         middle->setSpacing(16);
         middle->addWidget(makeTrend(), 65);
         middle->addWidget(makeInsight(std::move(openCategory)), 35);
         column->addLayout(middle);
+        column->addWidget(makePopular());
+        distributionRow = new QBoxLayout(QBoxLayout::LeftToRight);
+        distributionRow->setSpacing(16);
+        categoryDistribution = new Distribution(QStringLiteral("馆藏分类分布"), QStringLiteral("种"),
+                                                "overviewCategoryDistribution");
+        stockDistribution = new Distribution(QStringLiteral("馆藏库存分布"), QStringLiteral("册"),
+                                             "overviewStockDistribution");
+        distributionRow->addWidget(categoryDistribution, 1);
+        distributionRow->addWidget(stockDistribution, 1);
+        column->addLayout(distributionRow);
         column->addWidget(makeRecent(std::move(openLoans)));
         column->addStretch();
         setWidget(content);
         present();
+        Circulation::onCirculationChanged(this->database, this, [this] { refresh(); });
         refresh();
     }
 
@@ -469,20 +671,21 @@ protected:
     {
         QScrollArea::resizeEvent(event);
         const bool narrow = width() < 890;
-        if (metricColumns != (narrow ? 2 : 4))
+        if (metricColumns != (narrow ? 2 : 3))
         {
-            metricColumns = narrow ? 2 : 4;
-            for (int i = 0; i < 4; ++i)
+            metricColumns = narrow ? 2 : 3;
+            for (int i = 0; i < static_cast<int>(metricCards.size()); ++i)
             {
                 metricLayout->removeWidget(metricCards[i]);
                 metricLayout->setColumnStretch(i, i < metricColumns ? 1 : 0);
             }
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < static_cast<int>(metricCards.size()); ++i)
             {
                 metricLayout->addWidget(metricCards[i], i / metricColumns, i % metricColumns);
             }
         }
         middle->setDirection(width() < 920 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        distributionRow->setDirection(width() < 1100 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     }
 
 private:
@@ -519,11 +722,14 @@ private:
         auto *grid = new QGridLayout;
         grid->setSpacing(16);
         const QStringList names{QStringLiteral("馆藏总量"), QStringLiteral("在借图书"),
-                                QStringLiteral("活跃读者"), QStringLiteral("待归还图书")};
-        const QStringList captions{QStringLiteral("已上架馆藏总册数"), QStringLiteral("当前尚未归还"),
-                                   QStringLiteral("近 30 日有借阅"), QStringLiteral("逾期或 3 日内到期")};
-        const std::array<const char *, 4> ids{"overviewCollection", "overviewOpenLoans", "overviewActiveReaders", "overviewDueSoon"};
-        for (int i = 0; i < 4; ++i)
+                                QStringLiteral("活跃读者"), QStringLiteral("待归还提醒"),
+                                QStringLiteral("图书种数"), QStringLiteral("当前逾期")};
+        const QStringList captions{QStringLiteral("已上架馆藏（册）"), QStringLiteral("当前未归还（册）"),
+                                   QStringLiteral("近 30 日有借阅（人）"), QStringLiteral("逾期或 3 日内到期（册）"),
+                                   QStringLiteral("已上架书目（种）"), QStringLiteral("已过应还日且未归还（册）")};
+        const std::array<const char *, 6> ids{"overviewCollection", "overviewOpenLoans",
+            "overviewActiveReaders", "overviewDueSoon", "overviewBookTitles", "overviewOverdueLoans"};
+        for (int i = 0; i < static_cast<int>(ids.size()); ++i)
         {
             auto *frame = card();
             frame->setFixedHeight(112);
@@ -537,14 +743,70 @@ private:
             values[i]->setAccessibleName(names.at(i));
             layout->addWidget(values[i], 1, 0);
             layout->addWidget(label(captions.at(i), "overviewCaption"), 2, 0, 1, 2);
-            layout->addWidget(new MetricIcon(i), 0, 1, 2, 1, Qt::AlignRight | Qt::AlignTop);
+            layout->addWidget(new MetricIcon(i == 4 ? 0 : i), 0, 1, 2, 1, Qt::AlignRight | Qt::AlignTop);
             layout->setColumnStretch(0, 1);
-            grid->addWidget(frame, 0, i);
-            grid->setColumnStretch(i, 1);
+            grid->addWidget(frame, i / metricColumns, i % metricColumns);
+            grid->setColumnStretch(i % metricColumns, 1);
             metricCards[i] = frame;
         }
         metricLayout = grid;
         return grid;
+    }
+
+    QWidget *makeDateFilter()
+    {
+        auto *frame = card();
+        auto *layout = new QVBoxLayout(frame);
+        layout->setContentsMargins(19, 10, 19, 10);
+        auto *controls = new QHBoxLayout;
+        layout->addLayout(controls);
+        const auto today = Circulation::businessDate();
+        dateFilter = {today.addDays(1 - today.dayOfWeek()), today};
+        const auto dateInput = [](QDate date, const char *id, const QString &name)
+        {
+            auto *edit = new QDateEdit(date);
+            edit->setObjectName(QString::fromLatin1(id));
+            edit->setAccessibleName(name);
+            edit->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+            edit->setCalendarPopup(true);
+            return edit;
+        };
+        from = dateInput(dateFilter.first, "overviewDateFrom", QStringLiteral("开始日期"));
+        to = dateInput(dateFilter.last, "overviewDateTo", QStringLiteral("结束日期"));
+        applyDate = button(QStringLiteral("查询"), "overviewApplyDates");
+        exportButton = button(QStringLiteral("导出统计 CSV"), "exportStatisticsCsv");
+        controls->addWidget(label(QStringLiteral("借阅日期（北京时间）"), "overviewCaption"));
+        controls->addWidget(from);
+        controls->addWidget(label(QStringLiteral("至")));
+        controls->addWidget(to);
+        controls->addWidget(applyDate);
+        controls->addWidget(exportButton);
+        controls->addStretch();
+        exportStatus = label();
+        exportStatus->setObjectName(QStringLiteral("overviewExportStatus"));
+        exportStatus->setWordWrap(true);
+        exportStatus->hide();
+        layout->addWidget(exportStatus);
+        const auto editDates = [this]
+        {
+            exportStatus->hide();
+            updateExportAvailability();
+        };
+        connect(from, &QDateEdit::dateChanged, this, editDates);
+        connect(to, &QDateEdit::dateChanged, this, editDates);
+        connect(exportButton, &QPushButton::clicked, this, [this] { exportStatistics(); });
+        connect(applyDate, &QPushButton::clicked, this, [this]
+        {
+            if (from->date() > to->date())
+            {
+                error->setText(QStringLiteral("借阅统计的开始日期不能晚于结束日期。"));
+                error->show();
+                return;
+            }
+            dateFilter = {from->date(), to->date()};
+            refresh();
+        });
+        return frame;
     }
 
     QWidget *makeTrend()
@@ -555,14 +817,32 @@ private:
         layout->setContentsMargins(19, 15, 19, 19);
         layout->setSpacing(4);
         auto *heading = new QHBoxLayout;
-        heading->addWidget(label(QStringLiteral("本周借阅趋势"), "overviewHeading"), 1);
-        auto *badge = label(QStringLiteral("本周"));
-        badge->setObjectName(QStringLiteral("overviewWeekBadge"));
-        heading->addWidget(badge);
+        heading->addWidget(label(QStringLiteral("借阅趋势"), "overviewHeading"), 1);
+        periodTotal = label();
+        periodTotal->setObjectName(QStringLiteral("overviewPeriodLoans"));
+        heading->addWidget(periodTotal);
         layout->addLayout(heading);
-        layout->addWidget(label(QStringLiteral("按北京时间统计借出册次"), "overviewCaption"));
+        periodCaption = label({}, "overviewCaption");
+        layout->addWidget(periodCaption);
         trend = new Trend;
         layout->addWidget(trend, 1);
+        return frame;
+    }
+
+    QWidget *makePopular()
+    {
+        auto *frame = card();
+        auto *layout = new QVBoxLayout(frame);
+        layout->setContentsMargins(19, 15, 19, 14);
+        layout->addWidget(label(QStringLiteral("热门书明细"), "overviewHeading"));
+        layout->addWidget(label(QStringLiteral("按所选日期范围内的借阅次数排序"), "overviewCaption"));
+        auto *table = statisticsTable({QStringLiteral("书名"), QStringLiteral("作者"), QStringLiteral("分类"),
+                                       QStringLiteral("借阅次数（次）")}, "overviewPopularBooks", frame);
+        table->setFixedHeight(182);
+        popular = static_cast<QStandardItemModel *>(table->model());
+        layout->addWidget(table);
+        popularNotice = label({}, "overviewMuted");
+        layout->addWidget(popularNotice);
         return frame;
     }
 
@@ -633,20 +913,17 @@ private:
         }
         const bool restoreFocus = reload->hasFocus();
         reload->setEnabled(false);
+        applyDate->setEnabled(false);
+        updateExportAvailability();
+        exportStatus->hide();
         reload->setText(QStringLiteral("更新中…"));
         error->hide();
         QTimer::singleShot(0, this, [this, restoreFocus]
         {
-            auto result = readSnapshot(database, session);
+            auto result = readSnapshot(database, session, QDateTime::currentDateTimeUtc(), dateFilter);
             reload->setEnabled(true);
-            reload->setText(result.error.isEmpty() ? QStringLiteral("刷新概览") : QStringLiteral("重试"));
-            if (result.data || result.accessDenied)
-            {
-                snapshot = std::move(result.data);
-            }
-            error->setText(result.error);
-            error->setVisible(!result.error.isEmpty());
-            present();
+            applyDate->setEnabled(true);
+            showResult(std::move(result));
             if (restoreFocus && isVisible())
             {
                 reload->setFocus(Qt::OtherFocusReason);
@@ -654,12 +931,48 @@ private:
         });
     }
 
-    void present()
+    void showResult(SnapshotResult result)
     {
+        reload->setText(result.error.isEmpty() ? QStringLiteral("刷新概览") : QStringLiteral("重试"));
+        snapshot = std::move(result.data);
+        error->setText(result.error);
+        error->setVisible(!result.error.isEmpty());
+        present();
+    }
+
+    void updateExportAvailability()
+    {
+        exportButton->setEnabled(snapshot.has_value() && reload->isEnabled()
+            && from->date() == dateFilter.first && to->date() == dateFilter.last);
+    }
+
+    void exportStatistics()
+    {
+        const auto path = CsvExport::choosePath(this, QStringLiteral("借阅和馆藏统计_%1_%2")
+            .arg(dateFilter.first.toString(Qt::ISODate), dateFilter.last.toString(Qt::ISODate)));
+        if (path.isEmpty() || !exportButton->isEnabled())
+        {
+            return;
+        }
+        exportStatus->hide();
+        showResult(readSnapshot(database, session, QDateTime::currentDateTimeUtc(), dateFilter));
         if (snapshot)
         {
-            const std::array<qint64, 4> current{snapshot->collection, snapshot->openLoans, snapshot->activeReaders, snapshot->dueSoon};
-            for (int i = 0; i < 4; ++i)
+            const auto failure = writeStatisticsCsv(path, *snapshot);
+            LibraUi::setFeedback(exportStatus, failure.isEmpty() ? QStringLiteral("已导出统计 CSV。") : failure,
+                                 failure.isEmpty() ? QStringLiteral("success") : QStringLiteral("error"));
+            exportStatus->show();
+        }
+    }
+
+    void present()
+    {
+        updateExportAvailability();
+        if (snapshot)
+        {
+            const std::array<qint64, 6> current{snapshot->collection, snapshot->openLoans, snapshot->activeReaders,
+                snapshot->dueSoon, snapshot->bookTitles, snapshot->overdueLoans};
+            for (int i = 0; i < static_cast<int>(current.size()); ++i)
             {
                 values[i]->setText(number(current[i]));
             }
@@ -673,6 +986,8 @@ private:
         }
 
         trend->setData(snapshot);
+        presentPeriod();
+        presentDistribution();
         const bool hasRecent = snapshot && !snapshot->recent.isEmpty();
         recent->setData(snapshot.value_or(Snapshot{}));
         recent->setVisible(hasRecent);
@@ -695,17 +1010,70 @@ private:
         categoryButton->setEnabled(snapshot.has_value());
     }
 
+    void presentPeriod()
+    {
+        periodTotal->setText(snapshot ? QStringLiteral("共 %1 次").arg(number(snapshot->periodLoans))
+                                      : QStringLiteral("暂不可用"));
+        periodCaption->setText(QStringLiteral("%1 至 %2 · 单位：次")
+                                   .arg(dateFilter.first.toString(Qt::ISODate), dateFilter.last.toString(Qt::ISODate)));
+        popular->removeRows(0, popular->rowCount());
+        if (snapshot)
+        {
+            for (const auto &book : snapshot->popular)
+            {
+                popular->appendRow({new QStandardItem(book.title), new QStandardItem(book.author),
+                    new QStandardItem(book.category.isEmpty() ? QStringLiteral("未分类") : book.category),
+                    new QStandardItem(number(book.loans))});
+            }
+        }
+        popularNotice->setText(snapshot ? QStringLiteral("所选日期范围内暂无借阅记录。")
+                                        : QStringLiteral("暂无可显示的统计结果。"));
+        popularNotice->setVisible(popular->rowCount() == 0);
+    }
+
+    void presentDistribution()
+    {
+        QVector<Slice> categories;
+        QVector<Slice> stock;
+        if (snapshot)
+        {
+            for (int i = 0; i < snapshot->categories.size(); ++i)
+            {
+                const auto &category = snapshot->categories.at(i);
+                categories.append({category.name, category.titles, QColor::fromHsl((215 + i * 137) % 360, 100, 145)});
+            }
+            stock = {{QStringLiteral("可借"), snapshot->availableCopies, QColor("#365E9D")},
+                     {QStringLiteral("借出未还"), snapshot->borrowedCopies, QColor("#527F70")},
+                     {QStringLiteral("预约预留"), snapshot->reservedCopies, QColor("#B8793D")}};
+        }
+        categoryDistribution->setSlices(categories);
+        stockDistribution->setSlices(stock);
+    }
+
     QSqlDatabase database;
     Accounts::Session session;
     std::optional<Snapshot> snapshot;
-    int metricColumns = 4;
+    DateRange dateFilter;
+    QDateEdit *from = nullptr;
+    QDateEdit *to = nullptr;
+    QPushButton *applyDate = nullptr;
+    QPushButton *exportButton = nullptr;
+    QLabel *exportStatus = nullptr;
+    int metricColumns = 3;
     QGridLayout *metricLayout = nullptr;
     QBoxLayout *middle = nullptr;
-    std::array<QFrame *, 4> metricCards{};
-    std::array<QLabel *, 4> values{};
+    QBoxLayout *distributionRow = nullptr;
+    std::array<QFrame *, 6> metricCards{};
+    std::array<QLabel *, 6> values{};
     QLabel *error = nullptr;
     QPushButton *reload = nullptr;
     Trend *trend = nullptr;
+    QLabel *periodTotal = nullptr;
+    QLabel *periodCaption = nullptr;
+    QStandardItemModel *popular = nullptr;
+    QLabel *popularNotice = nullptr;
+    Distribution *categoryDistribution = nullptr;
+    Distribution *stockDistribution = nullptr;
     QLabel *insightTitle = nullptr;
     QLabel *insightDetail = nullptr;
     QPushButton *categoryButton = nullptr;

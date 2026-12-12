@@ -33,17 +33,17 @@ QString Service::save(const Book *before, const QString &title, const QString &a
     if (total < 0 || total > 1000000) return QStringLiteral("总册数必须在 0～1,000,000 之间。");
     if (const auto error = validateCategory(category); !error.isEmpty()) return error;
     Book book = before ? *before : Book{};
-    const int borrowed = before ? before->total - before->available : 0;
-    if (borrowed < 0 || (before && before->available < 0)) return QStringLiteral("原库存数据异常，请联系组长检查数据库。");
-    if (total < borrowed) return QStringLiteral("已有 %1 册被借阅或预约预留，总册数不能少于 %1。请先处理相关记录。").arg(borrowed);
     book.title = title.trimmed();
     book.author = author.trimmed();
     book.category = category.isNull() ? QStringLiteral("") : category;
     if(publication){book.publication=*publication;book.writePublication=true;}
     if(active >= 0) book.active = active != 0;
     book.total = total;
-    book.available = total - borrowed;
-    if (!before) return repository.insert(book, id);
+    if (!before)
+    {
+        book.available = total;
+        return repository.insert(book, id);
+    }
     const auto error = repository.update(*before, book);
     if (error.isEmpty()) id = before->id;
     return error;

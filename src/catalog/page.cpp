@@ -1,5 +1,6 @@
 #include "category_picker.h"
 #include "../pages.h"
+#include "../loans/changes.h"
 #include "catalog.h"
 #include "dialogs.h"
 #include "discovery.h"
@@ -266,6 +267,7 @@ public:
             if (error.isEmpty() && this->circulation.dataChanged) this->circulation.dataChanged();
             notice->setText(error.isEmpty() ? QStringLiteral("图书已%1。").arg(action) : error);
         });
+        Circulation::onCirculationChanged(QSqlDatabase::database(), this, [this] { refresh(); });
         reloadCategories();
         refresh();
     }

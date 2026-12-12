@@ -1,6 +1,7 @@
 #include "reader_event_pages.h"
 #include "service.h"
 #include "../accounts/authentication.h"
+#include "../loans/changes.h"
 #include "../reader/book_card.h"
 #include "../shared/circulation_support.h"
 #include "../ui_visuals.h"
@@ -145,6 +146,13 @@ public:
         connect(&refreshTimer, &QTimer::timeout, this, [this]
         {
             refresh();
+        });
+        Circulation::onCirculationChanged(database, this, [this]
+        {
+            if (isVisible())
+            {
+                refresh();
+            }
         });
     }
 

@@ -1,4 +1,5 @@
 #include "discovery.h"
+#include "../loans/changes.h"
 
 #include "../reader/book_card.h"
 #include "../reader/book_detail.h"
@@ -329,6 +330,19 @@ public:
                 });
         current = {home};
         stack->setCurrentWidget(home);
+        Circulation::onCirculationChanged(database, this, [this]
+        {
+            shelvesChanged = true;
+            if (isVisible() && current.pane == home)
+            {
+                refreshHome();
+                shelvesChanged = false;
+            }
+            else if (isVisible() && current.pane == books)
+            {
+                loadBooks();
+            }
+        });
     }
 
     void openHome()

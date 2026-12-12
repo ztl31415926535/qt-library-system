@@ -1,8 +1,52 @@
 // Module 3: borrowing, returning and loan-history queries.
 #include "circulation.h"
+#include "stock.h"
 #include "../shared/circulation_support.h"
+#include "../shared/stock_queries.h"
 namespace Circulation {
 using namespace Detail;
+namespace {
+QString commitLoanChange(Transaction &transaction)
+{
+    if (const auto error = transaction.commitAndNotify(); !error.isEmpty())
+    {
+        return QStringLiteral("未能确认操作结果。请先刷新借阅记录，核对后再操作。");
+    }
+    return {};
+}
+}
+
+QString listStockBreakdowns(QSqlDatabase database, const Session &session,
+                            const QVector<qint64> &bookIds, QHash<qint64, StockBreakdown> &stock)
+{
+    stock.clear();
+    if (const auto error = Accounts::validateSession(database, session); !error.isEmpty())
+    {
+        return error;
+    }
+    return StockQueries::read(database, bookIds, session.role == Role::Admin, stock);
+}
+
+QString validateTotalCopies(QSqlDatabase database, const Session &session,
+                            qint64 bookId, int proposedTotal)
+{
+    if (session.role != Role::Admin)
+    {
+        return QStringLiteral("此操作仅限管理员。");
+    }
+    QHash<qint64, StockBreakdown> stock;
+    if (const auto error = listStockBreakdowns(database, session, {bookId}, stock); !error.isEmpty())
+    {
+        return error;
+    }
+    const auto current = stock.constFind(bookId);
+    if (current == stock.cend())
+    {
+        return QStringLiteral("图书不存在，请刷新列表。");
+    }
+    return StockQueries::validateTotal(*current, proposedTotal);
+}
+
 QString listLoans(QSqlDatabase database, const Session &session, QVector<LoanRecord> &records, bool overdueOnly)
 {
     records.clear();
@@ -133,7 +177,7 @@ QString borrowBook(QSqlDatabase database, const Session &session, qint64 bookId,
     {
         return error;
     }
-    return transaction.commit();
+    return commitLoanChange(transaction);
 }
 
 QString returnLoan(QSqlDatabase database, const Session &session, qint64 loanId)
@@ -175,6 +219,6 @@ QString returnLoan(QSqlDatabase database, const Session &session, qint64 loanId)
     {
         return error;
     }
-    return transaction.commit();
+    return commitLoanChange(transaction);
 }
 }

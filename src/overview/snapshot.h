@@ -4,7 +4,6 @@
 #include <QString>
 #include <QVector>
 
-#include <array>
 #include <optional>
 
 class QSqlDatabase;
@@ -16,6 +15,34 @@ struct Session;
 
 namespace Overview
 {
+struct DateRange
+{
+    QDate first;
+    QDate last;
+};
+
+struct TrendBucket
+{
+    QDate first;
+    QDate last;
+    qint64 loans = 0;
+};
+
+struct PopularBook
+{
+    qint64 id;
+    QString title;
+    QString author;
+    QString category;
+    qint64 loans;
+};
+
+struct CategoryCount
+{
+    QString name;
+    qint64 titles;
+};
+
 struct RecentLoan
 {
     QString title;
@@ -28,12 +55,20 @@ struct RecentLoan
 struct Snapshot
 {
     QDate today;
-    QDate weekStart;
+    DateRange range;
     qint64 collection = 0;
+    qint64 bookTitles = 0;
     qint64 openLoans = 0;
+    qint64 overdueLoans = 0;
     qint64 activeReaders = 0;
     qint64 dueSoon = 0;
-    std::array<qint64, 7> week{};
+    qint64 availableCopies = 0;
+    qint64 borrowedCopies = 0;
+    qint64 reservedCopies = 0;
+    qint64 periodLoans = 0;
+    QVector<TrendBucket> trend;
+    QVector<PopularBook> popular;
+    QVector<CategoryCount> categories;
     QString insightCategory;
     qint64 recentCategoryLoans = 0;
     qint64 previousCategoryLoans = 0;
@@ -48,5 +83,5 @@ struct SnapshotResult
 };
 
 SnapshotResult readSnapshot(QSqlDatabase database, const Accounts::Session &session,
-                            QDateTime sampledAt = QDateTime::currentDateTimeUtc());
+                            QDateTime sampledAt = QDateTime::currentDateTimeUtc(), DateRange range = {});
 }

@@ -2,12 +2,52 @@
 #include "accounts/readers.h"
 #include "loans/circulation.h"
 #include "services/reader_events.h"
+
+#include "loans/changes.h"
+#include "loans/stock.h"
 #include "catalog.h"
 #include "database.h"
 #include <QtTest>
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QTimeZone>
+
+#include <QScopeGuard>
+#include <QSemaphore>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <future>
+
+namespace {
+QString openRaceConnection(QSqlDatabase &database)
+{
+    if (!database.open())
+    {
+        return database.lastError().text();
+    }
+    QSqlQuery query(database);
+    if (database.driverName() == QStringLiteral("QSQLITE"))
+    {
+        if (!query.exec(QStringLiteral("PRAGMA foreign_keys = ON")))
+        {
+            return query.lastError().text();
+        }
+    }
+    else if (!query.exec(QStringLiteral("SET SESSION time_zone = '+00:00'"))
+             || !query.exec(QStringLiteral("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")))
+    {
+        return query.lastError().text();
+    }
+    return {};
+}
+
+struct BorrowAttempt
+{
+    QString connectionError;
+    QString operationError;
+};
+}
+
 class IntegrationTest : public QObject {
     Q_OBJECT
     QSqlDatabase db;
@@ -260,6 +300,218 @@ private slots:
         QVERIFY(!Circulation::queryReservationRecords(db, admin, filter, records).isEmpty());
         QVERIFY(records.isEmpty());
     }
+
+    void stockBreakdownAndResize()
+    {
+        QHash<qint64, Circulation::StockBreakdown> stock;
+        Catalog::Service catalog(true, db);
+        qint64 hiddenBook = 0;
+        ok(catalog.save(nullptr, QStringLiteral("下架测试"), QStringLiteral("作者"), {}, 2, hiddenBook));
+        QVector<Catalog::Book> books;
+        ok(catalog.list({}, books));
+        const auto hidden = std::find_if(books.cbegin(), books.cend(),
+                                         [&](const auto &item) { return item.id == hiddenBook; });
+        QVERIFY(hidden != books.cend());
+        ok(catalog.setActive(*hidden, false));
+        ok(Circulation::listStockBreakdowns(db, admin, {bookId, hiddenBook, bookId}, stock));
+        QCOMPARE(stock.size(), 2);
+        QCOMPARE(stock.value(hiddenBook).available, 2);
+        ok(Circulation::listStockBreakdowns(db, a, {bookId, hiddenBook}, stock));
+        QVERIFY(!stock.contains(hiddenBook));
+        QVERIFY(!Circulation::validateTotalCopies(db, a, bookId, 0).isEmpty());
+
+        auto checkStock = [&](qint64 total, qint64 available, qint64 onLoan, qint64 reserved) {
+            const auto error = Circulation::listStockBreakdowns(db, admin, {bookId}, stock);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QVERIFY(stock.contains(bookId));
+            const auto counts = stock.value(bookId);
+            QCOMPARE(counts.total, total);
+            QCOMPARE(counts.available, available);
+            QCOMPARE(counts.onLoan, onLoan);
+            QCOMPARE(counts.reserved, reserved);
+        };
+        ok(Circulation::borrowBook(db, a, bookId));
+        ok(Circulation::reserveBook(db, b, bookId));
+        checkStock(1, 0, 1, 0); // Waiting is not reserved.
+        ok(Circulation::returnLoan(db, a, currentLoan(a)));
+        checkStock(1, 0, 0, 1);
+
+        auto before = book();
+        qint64 savedId = 0;
+        const auto tooSmall = Circulation::validateTotalCopies(db, admin, bookId, 0);
+        QVERIFY(tooSmall.contains(QStringLiteral("预约预留 1 册")));
+        QCOMPARE(catalog.save(&before, before.title, before.author, before.category, 0, savedId), tooSmall);
+        checkStock(1, 0, 0, 1);
+
+        ok(Circulation::validateTotalCopies(db, admin, bookId, 2));
+        ok(catalog.save(&before, before.title, before.author, before.category, 2, savedId));
+        checkStock(2, 1, 0, 1);
+        ok(Circulation::borrowBook(db, a, bookId));
+        checkStock(2, 0, 1, 1);
+        before = book();
+        const auto belowCombined = Circulation::validateTotalCopies(db, admin, bookId, 1);
+        QVERIFY(belowCombined.contains(QStringLiteral("不能少于 2 册")));
+        QCOMPARE(catalog.save(&before, before.title, before.author, before.category, 1, savedId), belowCombined);
+        ok(Circulation::returnLoan(db, a, currentLoan(a)));
+        QVector<Circulation::ReservationRecord> reservations;
+        ok(Circulation::listReservations(db, b, reservations));
+        QCOMPARE(reservations.size(), 1);
+        ok(Circulation::borrowBook(db, b, bookId, reservations.first().id));
+        checkStock(2, 1, 1, 0); // Collection replaces the hold with one loan.
+        ok(Circulation::returnLoan(db, b, currentLoan(b)));
+        checkStock(2, 2, 0, 0);
+
+        before = book();
+        ok(catalog.save(&before, before.title, before.author, before.category, 1, savedId));
+        ok(Circulation::borrowBook(db, a, bookId));
+        ok(Circulation::reserveBook(db, b, bookId));
+        ok(Circulation::returnLoan(db, a, currentLoan(a)));
+        sql(QStringLiteral("UPDATE reservations SET expires_at='2000-01-01T00:00:00.000' WHERE status='ready'"));
+        // A hold no longer occupies stock once its deadline passes, even before the next refresh.
+        QCOMPARE(book().available, 0);
+        checkStock(1, 1, 0, 0);
+        before = book();
+        ok(catalog.save(&before, before.title, before.author, before.category, 0, savedId));
+        QCOMPARE(book().available, 0);
+        checkStock(0, 0, 0, 0);
+    }
+    void refreshOnlyAfterCommit()
+    {
+        QObject listener;
+        int notices = 0;
+        Circulation::onCirculationChanged(db, &listener, [&] { ++notices; });
+        sql("CREATE TRIGGER refuse_loan BEFORE INSERT ON loans BEGIN SELECT RAISE(ABORT,'test'); END");
+        QVERIFY(!Circulation::borrowBook(db, a, bookId).isEmpty());
+        QTest::qWait(15);
+        QCOMPARE(notices, 0);
+        sql("DROP TRIGGER refuse_loan");
+        ok(Circulation::borrowBook(db, a, bookId));
+        QTRY_COMPARE(notices, 1);
+        const auto id = currentLoan(a);
+        QVERIFY(!Circulation::borrowBook(db, a, bookId).isEmpty());
+        QVERIFY(!Circulation::returnLoan(db, b, id).isEmpty());
+        QTest::qWait(15);
+        QCOMPARE(notices, 1);
+        ok(Circulation::returnLoan(db, a, id));
+        QTRY_COMPARE(notices, 2);
+        QVERIFY(!Circulation::returnLoan(db, a, id).isEmpty());
+        QTest::qWait(15);
+        QCOMPARE(notices, 2);
+
+        ok(Circulation::borrowBook(db, a, bookId));
+        QTRY_COMPARE(notices, 3);
+        ok(Circulation::renewLoan(db, a, currentLoan(a)));
+        QTRY_COMPARE(notices, 4);
+        ok(Circulation::reserveBook(db, b, bookId));
+        QTRY_COMPARE(notices, 5);
+        QVector<Circulation::ReservationRecord> reservations;
+        ok(Circulation::listReservations(db, b, reservations));
+        QCOMPARE(reservations.size(), 1);
+        ok(Circulation::cancelReservation(db, b, reservations.first().id));
+        QTRY_COMPARE(notices, 6);
+    }
+
+    void twoConnectionsCompeteForLastCopy()
+    {
+        const auto mysqlIni = qEnvironmentVariable("LIBRA_RACE_MYSQL_INI");
+        const bool mysql = !mysqlIni.isEmpty();
+        const QString sourceConnection = QStringLiteral("last-copy-base");
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(sourceConnection); });
+        auto shared = QSqlDatabase::addDatabase(mysql ? QStringLiteral("QODBC") : QStringLiteral("QSQLITE"),
+                                                sourceConnection);
+        if (mysql)
+        {
+            // Explicit opt-in against a separately seeded, loopback-only test database.
+            QSettings settings(mysqlIni, QSettings::IniFormat);
+            QCOMPARE(settings.value("mysql/host").toString(), QStringLiteral("127.0.0.1"));
+            QCOMPARE(settings.value("mysql/database").toString(), QStringLiteral("libra_race"));
+            shared.setDatabaseName(QStringLiteral("DRIVER={%1};SERVER=127.0.0.1;PORT=%2;DATABASE=libra_race;")
+                .arg(settings.value("mysql/driver").toString()).arg(settings.value("mysql/port").toUInt()));
+            shared.setConnectOptions(QStringLiteral("SQL_ATTR_ODBC_VERSION=SQL_OV_ODBC3"));
+            shared.setUserName(settings.value("mysql/username").toString());
+            shared.setPassword(settings.value("mysql/password").toString());
+        }
+        else
+        {
+            shared.setDatabaseName(temp.filePath(QStringLiteral("last-copy.db")));
+            shared.setConnectOptions(QStringLiteral("QSQLITE_BUSY_TIMEOUT=5000"));
+        }
+        const auto openError = openRaceConnection(shared);
+        QVERIFY2(openError.isEmpty(), qPrintable(openError));
+
+        qint64 targetBook = 0;
+        const auto password = mysql ? QStringLiteral("QtLibraryDemo!2026") : QStringLiteral("race-reader-pass");
+        if (!mysql)
+        {
+            const auto error = initializeLocalSchema(shared);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            const auto owner = Accounts::login(shared, QStringLiteral("admin"), QStringLiteral("admin"));
+            QVERIFY(owner.session);
+            ok(Accounts::createReader(shared, *owner.session,
+                                     {"race_reader_b", password, "RACE02", QStringLiteral("并发测试乙"), {}}));
+            ok(Catalog::Service(true, shared).save(nullptr, QStringLiteral("并发测试最后一册"),
+                                                  QStringLiteral("测试作者"), {}, 1, targetBook));
+        }
+        else
+        {
+            QSqlQuery seed(shared);
+            QVERIFY(seed.exec(QStringLiteral("SELECT id FROM books WHERE total_copies=1 AND available_copies=1")));
+            QVERIFY(seed.next());
+            targetBook = seed.value(0).toLongLong();
+            QVERIFY(!seed.next());
+            QVERIFY(seed.exec(QStringLiteral("SELECT COUNT(*) FROM loans")));
+            QVERIFY(seed.next());
+            QCOMPARE(seed.value(0).toLongLong(), 0);
+        }
+        const auto readerA = mysql ? Accounts::login(shared, QStringLiteral("demo_reader_a"), password)
+                                   : Accounts::login(shared, QStringLiteral("123456"), QStringLiteral("123456"));
+        const auto readerB = Accounts::login(shared, mysql ? QStringLiteral("demo_reader_b")
+                                                           : QStringLiteral("race_reader_b"), password);
+        QVERIFY(readerA.session);
+        QVERIFY(readerB.session);
+
+        QSemaphore ready;
+        QSemaphore start;
+        const auto compete = [&](const QString &name, const Accounts::Session &reader) {
+            const auto drop = qScopeGuard([&] { QSqlDatabase::removeDatabase(name); });
+            auto connection = QSqlDatabase::cloneDatabase(sourceConnection, name);
+            BorrowAttempt result;
+            result.connectionError = openRaceConnection(connection);
+            ready.release();
+            start.acquire();
+            if (result.connectionError.isEmpty())
+            {
+                result.operationError = Circulation::borrowBook(connection, reader, targetBook);
+            }
+            return result;
+        };
+        auto first = std::async(std::launch::async, compete, QStringLiteral("last-copy-a"), *readerA.session);
+        auto second = std::async(std::launch::async, compete, QStringLiteral("last-copy-b"), *readerB.session);
+        ready.acquire(2);
+        start.release(2);
+        const auto one = first.get();
+        const auto two = second.get();
+        QVERIFY2(one.connectionError.isEmpty(), qPrintable(one.connectionError));
+        QVERIFY2(two.connectionError.isEmpty(), qPrintable(two.connectionError));
+        QVERIFY(one.operationError.isEmpty() != two.operationError.isEmpty());
+        const auto denied = one.operationError.isEmpty() ? two.operationError : one.operationError;
+        QVERIFY2(denied.contains(QStringLiteral("库存")), qPrintable(denied));
+
+        QSqlQuery persisted(shared);
+        QVERIFY(persisted.prepare(QStringLiteral(
+            "SELECT b.available_copies, (SELECT COUNT(*) FROM loans l WHERE l.book_id = b.id), "
+            "(SELECT COUNT(*) FROM loans l WHERE l.book_id = b.id AND l.returned_at IS NULL) FROM books b WHERE b.id = ?")));
+        persisted.addBindValue(targetBook);
+        QVERIFY2(persisted.exec(), qPrintable(persisted.lastError().text()));
+        QVERIFY(persisted.next());
+        QCOMPARE(persisted.value(0).toInt(), 0);
+        QCOMPARE(persisted.value(1).toInt(), 1);
+        QCOMPARE(persisted.value(2).toInt(), 1);
+        qInfo() << "Last-copy race passed on" << shared.driverName();
+    }
+
     void rollbackAndStockEdit() {
         sql("CREATE TRIGGER fail_loan BEFORE INSERT ON loans BEGIN SELECT RAISE(ABORT,'injected'); END");
         QVERIFY(!Circulation::borrowBook(db,a,bookId).isEmpty()); QCOMPARE(book().available,1);
