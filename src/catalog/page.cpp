@@ -95,37 +95,21 @@ public:
         reservedCount = addCard(cards, QStringLiteral("预约预留 · 册"));
         layout->addLayout(cards);
         auto *searchRow = new QHBoxLayout;
-        field = new QComboBox;
-        field->setObjectName(QStringLiteral("searchField"));
-        field->addItems({QStringLiteral("书名 / 作者"), QStringLiteral("仅书名"), QStringLiteral("仅作者"),
-                         QStringLiteral("馆藏编号")});
-        field->setAccessibleName(QStringLiteral("搜索范围"));
         keyword = new QLineEdit;
         keyword->setObjectName(QStringLiteral("searchKeyword"));
         keyword->setAccessibleName(QStringLiteral("搜索关键词"));
         keyword->setPlaceholderText(QStringLiteral("统一模糊搜索"));
+        keyword->setToolTip(QStringLiteral("可搜书名、作者、分类、编号、ISBN、出版社、出版日期或简介，多个关键词用空格分隔"));
         keyword->setClearButtonEnabled(true);
         auto *search = new QPushButton(QStringLiteral("查询"));
         search->setObjectName(QStringLiteral("searchBooks"));
         search->setProperty("primary", true);
         auto *reset = new QPushButton(QStringLiteral("重置"));
         reset->setObjectName(QStringLiteral("resetFilters"));
-        field->setParent(this); field->hide();
         searchRow->addWidget(keyword, 1);
         searchRow->addWidget(search);
         searchRow->addWidget(reset);
         layout->addLayout(searchRow);
-        auto *advanced = new QHBoxLayout;
-        titlePart = new QLineEdit; authorPart = new QLineEdit;
-        titlePart->setObjectName("titleFilter"); authorPart->setObjectName("authorFilter");
-        titlePart->setPlaceholderText(QStringLiteral("书名包含…"));
-        authorPart->setPlaceholderText(QStringLiteral("作者包含…"));
-        titlePart->setAccessibleName(QStringLiteral("组合查询书名"));
-        authorPart->setAccessibleName(QStringLiteral("组合查询作者"));
-        titlePart->setClearButtonEnabled(true); authorPart->setClearButtonEnabled(true);
-        advanced->addWidget(new QLabel(QStringLiteral("书名"))); advanced->addWidget(titlePart,1);
-        advanced->addWidget(new QLabel(QStringLiteral("作者"))); advanced->addWidget(authorPart,1);
-        layout->addLayout(advanced);
         auto *filters = new QHBoxLayout;
         filters->addWidget(new QLabel(QStringLiteral("分类")));
         category = admin ? new CategoryPicker : new QComboBox;
@@ -216,14 +200,9 @@ public:
         timer->setSingleShot(true);
         timer->setInterval(250);
         connect(timer, &QTimer::timeout, this, [this] { refresh(); });
-        for (auto *input : {titlePart, authorPart}) {
-            connect(input, &QLineEdit::textChanged, this, [this] { timer->start(); });
-            connect(input, &QLineEdit::returnPressed, this, [this] { refresh(); });
-        }
         connect(keyword, &QLineEdit::textChanged, this, [this] { timer->start(); });
         connect(keyword, &QLineEdit::returnPressed, this, [this] { refresh(); });
         connect(search, &QPushButton::clicked, this, [this] { refresh(); });
-        connect(field, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
         connect(category, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
         connect(state, &QComboBox::currentIndexChanged, this, [this] { refresh(); });
         connect(availableOnly, &QCheckBox::toggled, this, [this] { refresh(); });
@@ -351,10 +330,8 @@ private:
     }
     void resetFilters()
     {
-        const QSignalBlocker a(keyword), b(field), c(category), d(state), e(availableOnly);
-        const QSignalBlocker f(titlePart), g(authorPart);
-        titlePart->clear(); authorPart->clear();
-        keyword->clear(); field->setCurrentIndex(0); category->setCurrentIndex(0);
+        const QSignalBlocker a(keyword), c(category), d(state), e(availableOnly);
+        keyword->clear(); category->setCurrentIndex(0);
         state->setCurrentIndex(0); availableOnly->setChecked(false);
         timer->stop();
     }
@@ -362,9 +339,8 @@ private:
     {
         timer->stop();
         if (selectId == 0) if (const auto *book = selected()) selectId = book->id;
-        Filter filter{keyword->text(), field->currentIndex(), category->currentData().toString(),
+        Filter filter{keyword->text(), 0, category->currentData().toString(),
                       state->currentData().toInt(), availableOnly->isChecked(), category->currentIndex() == 1};
-        filter.title=titlePart->text(); filter.author=authorPart->text();
         auto error = circulation.synchronizeStock ? circulation.synchronizeStock() : QString{};
         books.clear();
         if (error.isEmpty())
@@ -417,7 +393,7 @@ private:
         availableCount->setText(error.isEmpty() ? QString::number(available) : QStringLiteral("—"));
         reservedCount->setText(error.isEmpty() && stockError.isEmpty() ? QString::number(reserved) : QStringLiteral("—"));
         borrowedCount->setText(error.isEmpty() && stockError.isEmpty() ? QString::number(borrowed) : QStringLiteral("—"));
-        const bool filtered = !filter.title.trimmed().isEmpty() || !filter.author.trimmed().isEmpty() || !filter.keyword.trimmed().isEmpty() || !filter.category.isEmpty() || filter.uncategorizedOnly || filter.availableOnly || (admin && filter.state >= 0);
+        const bool filtered = !filter.keyword.trimmed().isEmpty() || !filter.category.isEmpty() || filter.uncategorizedOnly || filter.availableOnly || (admin && filter.state >= 0);
         empty->setVisible(books.isEmpty());
         empty->setText(!error.isEmpty() ? QStringLiteral("暂时无法读取图书，请检查下方提示后点击刷新。")
             : filtered ? QStringLiteral("没有符合条件的图书，试试其他关键词或点击“重置”。")
@@ -433,8 +409,8 @@ private:
     CatalogActions circulation;
     QVector<Book> books;
     QString categoryError;
-    QLineEdit *keyword, *titlePart, *authorPart;
-    QComboBox *field, *category, *state;
+    QLineEdit *keyword;
+    QComboBox *category, *state;
     QCheckBox *availableOnly;
     QTableView *table;
     QStandardItemModel *model;

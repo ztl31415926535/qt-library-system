@@ -168,6 +168,7 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
     {
         sql += QStringLiteral(" AND (category=:category OR category LIKE :subCategory ESCAPE '!')");
     }
+    QVariantMap searchBindings;
     bool validNumber = false;
     const qint64 bookId = keyword.toLongLong(&validNumber);
     if (!keyword.isEmpty())
@@ -186,12 +187,38 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
         }
         else
         {
-            QStringList fields{QStringLiteral("title"),QStringLiteral("author"),QStringLiteral("category"),QStringLiteral("CAST(id AS CHAR)")};
-            const auto columns=db.record("books");
-            for(const auto &name:{QStringLiteral("isbn"),QStringLiteral("publisher")}) if(columns.contains(name))fields<<name;
-            QStringList terms; for(const auto &name:fields)terms<<name+QStringLiteral(" LIKE :titleKeyword ESCAPE '!'");
-            if(db.tables().contains("reader_book_metadata"))terms<<QStringLiteral("EXISTS(SELECT 1 FROM reader_book_metadata m WHERE m.book_id=books.id AND (m.isbn LIKE :titleKeyword ESCAPE '!' OR m.publisher LIKE :titleKeyword ESCAPE '!'))");
-            sql+=QStringLiteral(" AND (")+terms.join(" OR ")+")";
+            QStringList fields{"title", "author", "category", "CAST(id AS CHAR)"};
+            const auto columns = db.record("books");
+            for (const auto &name : {"isbn", "publisher", "published_at", "summary"})
+                if (columns.contains(name)) fields << name;
+            const auto metadata = db.record("reader_book_metadata");
+            QStringList extra;
+            for (const auto &name : {"isbn", "publisher", "publication_date", "description", "tags_json"})
+                if (metadata.contains(name)) extra << "m." + QString::fromLatin1(name);
+
+            // Every word must match, but different words can match different fields.
+            auto words = keyword.simplified().split(' ');
+            words.removeDuplicates();
+            if (words.size() > 24)
+                return QStringLiteral("请将搜索词减少到 24 个以内。");
+            for (const auto &word : words)
+            {
+                const auto like = [&](const QString &column) {
+                    const auto key = QStringLiteral(":term%1").arg(searchBindings.size());
+                    searchBindings.insert(key, literalLike(word));
+                    return column + " LIKE " + key + " ESCAPE '!'";
+                };
+                QStringList terms;
+                for (const auto &field : fields) terms << like(field);
+                if (!extra.isEmpty())
+                {
+                    QStringList matches;
+                    for (const auto &field : extra) matches << like(field);
+                    terms << "EXISTS (SELECT 1 FROM reader_book_metadata m WHERE m.book_id=books.id AND ("
+                           + matches.join(" OR ") + "))";
+                }
+                sql += " AND (" + terms.join(" OR ") + ")";
+            }
         }
     }
     if (!filter.title.trimmed().isEmpty()) sql += QStringLiteral(" AND title LIKE :titlePart ESCAPE '!'");
@@ -213,7 +240,12 @@ QString Repository::list(const Filter &filter, bool admin, QVector<Book> &books)
         query.bindValue(QStringLiteral(":category"), filter.category);
         query.bindValue(":subCategory",literalLike(filter.category+"/").mid(1));
     }
-    if (!keyword.isEmpty() && filter.field == 3)
+    if (!searchBindings.isEmpty())
+    {
+        for (auto it = searchBindings.cbegin(); it != searchBindings.cend(); ++it)
+            query.bindValue(it.key(), it.value());
+    }
+    else if (!keyword.isEmpty() && filter.field == 3)
     {
         if (validNumber && bookId > 0)
         {

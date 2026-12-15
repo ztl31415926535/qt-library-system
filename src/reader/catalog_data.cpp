@@ -257,7 +257,7 @@ QString Library::list(const QString &category, QVector<Book> &books) const
     {
         books.erase(std::remove_if(books.begin(), books.end(), [&category](const Book &book)
         {
-            return book.category != category;
+            return book.category != category && !book.category.startsWith(category + '/');
         }), books.end());
     }
     return error;
@@ -333,10 +333,23 @@ QString Library::search(const QString &text, const Catalog::Filter &filter, QVec
     if (!filter.category.isEmpty()) { criteria += " AND b.category=?"; values << filter.category; }
     if (filter.availableOnly) criteria += " AND b.available_copies>0";
     const auto error=read(criteria,values,books);
-    const auto term=normalized(text);
+    const auto term = normalized(text);
     if (!term.isEmpty() && error.isEmpty()) {
+        const auto words = term.split(' ');
         QHash<qint64,int> scores;
-        for (const auto &book : books) scores.insert(book.id,match(book,term));
+        for (const auto &book : books)
+        {
+            int score = 0;
+            for (const auto &word : words)
+            {
+                int part = match(book, word);
+                if (!part && (book.publicationDate.contains(word) || normalized(book.description).contains(word)))
+                    part = 10;
+                if (!part) { score = 0; break; }
+                score += part;
+            }
+            scores.insert(book.id, score);
+        }
         applyScores(books,scores);
     }
     return error;

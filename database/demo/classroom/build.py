@@ -39,7 +39,7 @@ for table in ('books', 'catalog_categories', 'reader_book_metadata', 'loans',
     params = ','.join('?' for _ in columns)
     for row in data[table]:
         if table == 'reader_book_metadata' and not row['cover_path'].startswith(':/'):
-            row['cover_path'] = (folder / row['cover_path']).resolve(strict=True).as_posix()
+            row['cover_path'] = ':/reader/classroom/' + Path(row['cover_path']).name
         for key in ('borrowed_at', 'due_at', 'returned_at', 'renewed_at', 'requested_at', 'expires_at', 'created_at_utc'):
             if row.get(key):
                 row[key] = (dt.date.fromisoformat(row[key][:10]) + shift).isoformat() + row[key][10:]

@@ -237,7 +237,7 @@ bool goToPage(QWidget &window, const QString &pageId)
     if (pageId == "ranking" || pageId == "themes")
     {
         return goToPage(window, QStringLiteral("discovery"))
-            && selectDiscoveryTab(window, pageId == "ranking" ? 2 : 3);
+            && selectDiscoveryTab(window, pageId == "ranking" ? 1 : 2);
     }
     const QHash<QString, QString> entries
     {
@@ -1010,6 +1010,8 @@ private slots:
         QCOMPARE(navigation->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("loans"));
         auto *tabs = window.findChild<QTabWidget *>("circulationTabs");
         QVERIFY(tabs);
+        for (int id = 31; id <= 42; ++id)
+            QVERIFY(!QImage(QStringLiteral(":/reader/classroom/%1.jpg").arg(id)).isNull());
         QCOMPARE(tabs->count(), 3);
         tabs->setCurrentIndex(1);
         auto *overdue = window.findChild<QTableView *>("overdueTable");
@@ -1032,7 +1034,7 @@ private slots:
         QVERIFY(!window.findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(hidden)));
 
         QVERIFY(goToPage(window, QStringLiteral("discovery")));
-        auto *home = window.findChild<QWidget *>("discoveryHome");
+        auto *home = window.findChild<QWidget *>("readerBooks");
         QTRY_VERIFY(home && home->isVisible());
         captureSizes(window, QStringLiteral("旧馆藏兼容-发现"));
         window.resize(1440, 900);
@@ -1045,7 +1047,7 @@ private slots:
         clickVisible(window, QStringLiteral("readerBack"));
         QTRY_VERIFY(home->isVisible());
 
-        QVERIFY(selectDiscoveryTab(window, 1));
+        QVERIFY(selectDiscoveryTab(window, 0));
         auto *category = window.findChild<QComboBox *>("categoryFilter");
         auto *sort = window.findChild<QComboBox *>("discoverySort");
         auto *list = window.findChild<QWidget *>("readerBooks");
@@ -1097,11 +1099,16 @@ private slots:
         login(window, samplePassword, samplePassword);
         QTRY_VERIFY(visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
         QVERIFY(goToPage(window, QStringLiteral("discovery")));
-        auto *home = window.findChild<QWidget *>("discoveryHome");
+        auto *home = window.findChild<QWidget *>("readerBooks");
         QTRY_VERIFY(home && home->isVisible());
-        const auto *featured = home->findChild<QPushButton *>(QStringLiteral("discoveryBook_%1").arg(book.id));
-        QVERIFY(featured);
-        QTRY_VERIFY(featured->height() >= 230);
+        auto *tabs = window.findChild<QTabBar *>("readerDiscoveryTabs");
+        QVERIFY(tabs);
+        for (int id = 31; id <= 42; ++id)
+            QVERIFY(!QImage(QStringLiteral(":/reader/classroom/%1.jpg").arg(id)).isNull());
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(tabs->tabText(0), QStringLiteral("全部图书"));
+        QCOMPARE(tabs->tabText(1), QStringLiteral("借阅榜单"));
+        QCOMPARE(tabs->tabText(2), QStringLiteral("主题书单"));
         capture(window, QStringLiteral("01-图书发现-1440x900"));
         window.resize(1280, 800);
         QTest::qWait(20);
@@ -1141,7 +1148,7 @@ private slots:
         QCOMPARE(detail->property("bookId").toLongLong(), book.id);
         clickVisible(window, QStringLiteral("readerBack"));
 
-        QVERIFY(selectDiscoveryTab(window, 1));
+        QVERIFY(selectDiscoveryTab(window, 0));
         capture(window, QStringLiteral("07-全部馆藏"));
         auto *keyword = window.findChild<QLineEdit *>("globalSearchInput");
         QVERIFY(keyword && keyword->isVisible());
@@ -1151,6 +1158,10 @@ private slots:
         QCOMPARE(detail->property("bookId").toLongLong(), book.id);
         clickVisible(window, QStringLiteral("readerBack"));
         QCOMPARE(keyword->text(), QStringLiteral("978-7-5366-9293-0"));
+        keyword->setText(book.title + " " + book.author);
+        QTest::keyClick(keyword, Qt::Key_Return);
+        chooseBook(window, book.id);
+        clickVisible(window, QStringLiteral("readerBack"));
         keyword->setText(book.author);
         QTest::keyClick(keyword, Qt::Key_Return);
         chooseBook(window, book.id);
@@ -1163,9 +1174,7 @@ private slots:
         QVERIFY(searchPane && searchPane->isVisible());
         QVERIFY(visibleChild<QCheckBox>(*searchPane, QStringLiteral("searchAvailableOnly")));
         QVERIFY(!visibleChild<QLineEdit>(*searchPane, QStringLiteral("titleFilter")));
-        clickVisible(*searchPane, QStringLiteral("toggleSearchFilters"));
-        QVERIFY(visibleChild<QLineEdit>(*searchPane, QStringLiteral("titleFilter")));
-        clickVisible(*searchPane, QStringLiteral("toggleSearchFilters"));
+        QVERIFY(!searchPane->findChild<QLineEdit *>("authorFilter"));
         capture(window, QStringLiteral("VNext-09-检索结果"));
         chooseBook(window, book.id);
         QCOMPARE(detail->property("bookId").toLongLong(), book.id);

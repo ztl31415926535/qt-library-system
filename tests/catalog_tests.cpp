@@ -366,6 +366,9 @@ private slots:
         QVERIFY(admin.save(nullptr,QStringLiteral("三体"),QStringLiteral("刘慈欣"),{},3,id,1,&p).isEmpty());
         Filter f;f.keyword=QStringLiteral("重庆");QVector<Book> results;
         QVERIFY(admin.list(f,results).isEmpty());QCOMPARE(results.size(),1);
+        f.keyword=QStringLiteral("三体 刘 重庆");QVERIFY(admin.list(f,results).isEmpty());QCOMPARE(results.size(),1);
+        f.keyword=QStringLiteral("三体 余");QVERIFY(admin.list(f,results).isEmpty());QVERIFY(results.isEmpty());
+        f.keyword=QStringLiteral("2008 简介");QVERIFY(admin.list(f,results).isEmpty());QCOMPARE(results.size(),1);
         f.keyword=QStringLiteral("669293");QVERIFY(admin.list(f,results).isEmpty());QCOMPARE(results.size(),1);
         f.keyword=QStringLiteral("%'");QVERIFY(admin.list(f,results).isEmpty());QCOMPARE(results.size(),0);
         const auto before=book(id);Publication next=p;next.publisher=QStringLiteral("修改出版社");
@@ -424,13 +427,14 @@ private slots:
         actions.dataChanged=[&]{notified=true;};
         std::unique_ptr<QWidget> page(createCatalogPage(true,actions));
         auto *table=widget<QTableView>(page.get(),"bookTable");
-        widget<QLineEdit>(page.get(),"titleFilter")->setText(QStringLiteral("可查询"));
-        widget<QLineEdit>(page.get(),"authorFilter")->setText(QStringLiteral("不匹配"));
+        QVERIFY(!page->findChild<QLineEdit *>("titleFilter"));
+        QVERIFY(!page->findChild<QLineEdit *>("authorFilter"));
+        widget<QLineEdit>(page.get(),"searchKeyword")->setText(QStringLiteral("可查询 不匹配"));
         widget<QPushButton>(page.get(),"searchBooks")->click();
         QCOMPARE(table->model()->rowCount(),0);
         widget<QPushButton>(page.get(),"resetFilters")->click();
         QCOMPARE(table->model()->rowCount(),1);
-        QVERIFY(widget<QLineEdit>(page.get(),"authorFilter")->text().isEmpty());
+        QVERIFY(widget<QLineEdit>(page.get(),"searchKeyword")->text().isEmpty());
         widget<QPushButton>(page.get(),"importCatalog")->click(); QVERIFY(imported && notified);
         std::unique_ptr<QWidget> unconfigured(createCatalogPage(true));
         QVERIFY(!widget<QPushButton>(unconfigured.get(),"importCatalog")->isEnabled());
