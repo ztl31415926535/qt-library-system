@@ -149,11 +149,21 @@ BookDetail::BookDetail(QSqlDatabase database, const Accounts::Session &session, 
     borrow = detailButton(QStringLiteral("借阅图书"), "borrowBook", true);
     reserve = detailButton(QStringLiteral("预约图书"), "reserveBook", true);
     myReservations = detailButton(QStringLiteral("查看我的预约"), "viewMyReservation", true);
+    auto *actionRow = new QWidget;
+    actionRow->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    auto *loanActions = new QHBoxLayout(actionRow);
+    loanActions->setContentsMargins(0, 0, 0, 0);
+    loanActions->setSpacing(8);
     for (auto *button : {borrow, reserve, myReservations})
     {
         button->setMinimumWidth(132);
-        identity->addWidget(button, 0, Qt::AlignLeft);
+        loanActions->addWidget(button);
     }
+    loanActions->addStretch();
+    identity->addWidget(actionRow);
+    reservationHint = detailLabel(QStringLiteral("无可借库存时可预约。"), "secondary");
+    reservationHint->setObjectName(QStringLiteral("detailReservationHint"));
+    identity->addWidget(reservationHint);
     favorite = detailButton(QStringLiteral("加入书架"), "favoriteBook");
     identity->addWidget(favorite, 0, Qt::AlignLeft);
     identity->addStretch();
@@ -327,10 +337,11 @@ void BookDetail::refresh()
                                        .toString(QStringLiteral("yyyy-MM-dd HH:mm"))));
     }
     borrow->setVisible(eligible && available && static_cast<bool>(actions.borrow));
-    reserve->setVisible(eligible && !available && static_cast<bool>(actions.reserve));
+    reserve->setVisible(static_cast<bool>(actions.reserve));
+    reserve->setEnabled(!submitting && eligible && !available && static_cast<bool>(actions.reserve));
+    reservationHint->setVisible(actions.reserve && eligible && available);
     myReservations->setVisible(error.isEmpty() && reserved);
     borrow->setEnabled(!submitting);
-    reserve->setEnabled(!submitting);
     myReservations->setEnabled(!submitting);
     const auto favoriteError = refreshFavorite();
     if (!favoriteError.isEmpty())

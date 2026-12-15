@@ -47,6 +47,7 @@ private:
     QLabel *category;
     QLabel *status;
     QLabel *deadline;
+    QLabel *reservationHint;
     QLabel *historyCount;
     QLabel *totalCount;
     QLabel *availableCount;

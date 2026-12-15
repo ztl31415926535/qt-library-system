@@ -1808,15 +1808,40 @@ private slots:
             checkSuccess(Catalog::Service(true, db.connection).save(nullptr, relayTitle, QStringLiteral("验收馆藏"), {}, 1, bookId));
 
             LibraryWindow window(directory.path());
+            QFile style(QStringLiteral(":/src/workspace.qss"));
+            QVERIFY(style.open(QIODevice::ReadOnly));
+            window.setStyleSheet(QString::fromUtf8(style.readAll()));
             window.resize(1440, 900);
             window.show();
             login(window, samplePassword, samplePassword);
             QTRY_VERIFY(visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
             QVERIFY(goToPage(window, QStringLiteral("discovery")));
             chooseBook(window, bookId);
+            const auto reserveName = QStringLiteral("reserveBook");
+            QTRY_VERIFY(visibleChild<QPushButton>(window, reserveName));
+            QVERIFY(!isActionEnabled(window, reserveName));
+            const auto *hint = visibleChild<QLabel>(window, QStringLiteral("detailReservationHint"));
+            const auto *borrowButton = visibleChild<QPushButton>(window, QStringLiteral("borrowBook"));
+            const auto *reserveButton = visibleChild<QPushButton>(window, reserveName);
+            QVERIFY(hint && borrowButton && reserveButton);
+            const auto buttonBottom = [&window](const QWidget *button)
+            {
+                return button->mapTo(&window, QPoint(0, button->height())).y();
+            };
+            for (const QSize &size : {QSize(1440, 900), QSize(1024, 640)})
+            {
+                window.resize(size);
+                QTRY_VERIFY(reachedSize(window, size));
+                QTRY_VERIFY(hint->mapTo(&window, QPoint()).y() >= buttonBottom(borrowButton) + 8);
+                QTRY_VERIFY(hint->mapTo(&window, QPoint()).y() >= buttonBottom(reserveButton) + 8);
+                capture(window, QStringLiteral("图书详情-预约提示-%1").arg(size.width()));
+            }
+            window.resize(1440, 900);
             confirmNextDialog();
             clickVisible(window, QStringLiteral("borrowBook"));
             QCOMPARE(availableCopies(db.connection, bookId), 0);
+            QVERIFY(visibleChild<QPushButton>(window, reserveName));
+            QVERIFY(!isActionEnabled(window, reserveName));
             QVERIFY(goToPage(window, QStringLiteral("loans")));
             auto *loans = window.findChild<QTableView *>("loanTable");
             QVERIFY(loans);
@@ -1834,7 +1859,10 @@ private slots:
             QVERIFY(goToPage(window, QStringLiteral("discovery")));
             chooseBook(window, bookId);
             QVERIFY(!isActionEnabled(window, QStringLiteral("borrowBook")));
-            clickVisible(window, QStringLiteral("reserveBook"));
+            QVERIFY(!visibleChild<QLabel>(window, QStringLiteral("detailReservationHint")));
+            clickVisible(window, reserveName);
+            QVERIFY(visibleChild<QPushButton>(window, reserveName));
+            QVERIFY(!isActionEnabled(window, reserveName));
             clickVisible(window, QStringLiteral("viewMyReservation"));
             QTRY_COMPARE(reservationValue(window, 2), QStringLiteral("排队中"));
             capture(window, QStringLiteral("预约接力-02-乙排队"));
