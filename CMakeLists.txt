@@ -127,7 +127,7 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
-    foreach(suite accounts integration)
+    foreach(suite accounts integration reservation_queue)
         add_executable(${suite}-tests tests/${suite}_tests.cpp src/localdatabase.cpp src/accounts/authentication.cpp src/accounts/readers.cpp src/loans/circulation.cpp src/services/service.cpp src/shared/circulation_support.cpp src/import/book_import.cpp)
         target_sources(${suite}-tests PRIVATE src/services/return_review.cpp)
         target_sources(${suite}-tests PRIVATE src/services/return_gateway.cpp)

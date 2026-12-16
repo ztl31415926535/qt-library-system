@@ -866,11 +866,15 @@ private slots:
         QVERIFY(filter);
         filter->setCurrentIndex(3);
         const auto readerReservationsPath = directory.filePath(QStringLiteral("读者预约.csv"));
+        const auto *exportButton = visibleChild<QPushButton>(window, QStringLiteral("exportReservationsCsv"));
+        QVERIFY(exportButton);
+        QCOMPARE(exportButton->text(), QStringLiteral("导出"));
         exportCsv(window, QStringLiteral("exportReservationsCsv"), readerReservationsPath);
         const auto readerReservations = QString::fromUtf8(readExport(readerReservationsPath));
         QVERIFY(readerReservations.contains(quotedTitle));
         QVERIFY(!readerReservations.contains(otherTitle) && !readerReservations.contains(returnedTitle));
         QVERIFY(!readerReservations.contains(QStringLiteral("借书证号")));
+        QVERIFY(readerReservations.contains(QStringLiteral("排队位置")));
 
         QVERIFY(seed.exec(QStringLiteral("UPDATE users SET is_active = 0 WHERE username = '123456'")));
         const auto deniedPath = directory.filePath(QStringLiteral("停用后不能导出.csv"));
@@ -1899,6 +1903,7 @@ private slots:
             QVERIFY(!isActionEnabled(window, reserveName));
             clickVisible(window, QStringLiteral("viewMyReservation"));
             QTRY_COMPARE(reservationValue(window, 2), QStringLiteral("排队中"));
+            QCOMPARE(reservationValue(window, 5), QStringLiteral("第 1 位"));
             capture(window, QStringLiteral("预约接力-02-乙排队"));
 
             logout(window);
@@ -1948,7 +1953,8 @@ private slots:
             QTRY_VERIFY(reservations && reservations->isVisible());
             QCOMPARE(reservations->selectionModel()->selectedRows().first().data(Qt::UserRole).toLongLong(), pickup.recordId);
             QCOMPARE(reservations->model()->rowCount(), 1);
-            QCOMPARE(reservationValue(window, 2), QStringLiteral("待取书"));
+            QCOMPARE(reservationValue(window, 2), QStringLiteral("待领取"));
+            QCOMPARE(reservationValue(window, 5), QStringLiteral("—"));
             QVERIFY(QDateTime::fromString(reservationValue(window, 4), QStringLiteral("yyyy-MM-dd HH:mm")).isValid());
             reservations->selectRow(0);
             QCOMPARE(reservations->selectionModel()->selectedRows().size(), 1);

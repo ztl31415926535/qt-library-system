@@ -25,6 +25,7 @@ struct ReservationRecord
     QString status;
     QDateTime requestedAt;
     QDateTime expiresAt;
+    qint64 queuePosition = 0;
 };
 
 

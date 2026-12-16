@@ -21,6 +21,7 @@
 #include <QStandardItemModel>
 #include <QTableView>
 #include <QTimeZone>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QVector>
 
@@ -92,13 +93,13 @@ QString reservationStatus(const Circulation::ReservationRecord &reservation)
     {
         return QStringLiteral("排队中");
     }
-    if (reservation.status == QStringLiteral("expired") || isExpired(reservation))
+    if (reservation.status == QStringLiteral("expired"))
     {
         return QStringLiteral("已过期");
     }
     if (reservation.status == QStringLiteral("ready"))
     {
-        return QStringLiteral("待取书");
+        return QStringLiteral("待领取");
     }
     if (reservation.status == QStringLiteral("fulfilled"))
     {
@@ -125,14 +126,14 @@ public:
         auto *toolbar = new QHBoxLayout;
 
         auto *refresh = createRefreshButton();
-        exportButton = new QPushButton(QStringLiteral("导出 CSV"));
+        exportButton = new QPushButton(QStringLiteral("导出"));
         exportButton->setObjectName(QStringLiteral("exportReservationsCsv"));
         stateFilter = new QComboBox;
         stateFilter->setObjectName(QStringLiteral("reservationStateFilter"));
         stateFilter->setAccessibleName(QStringLiteral("预约状态"));
         stateFilter->addItem(QStringLiteral("全部记录"), QString());
         stateFilter->addItem(QStringLiteral("排队中"), QStringLiteral("waiting"));
-        stateFilter->addItem(QStringLiteral("待取书"), QStringLiteral("ready"));
+        stateFilter->addItem(QStringLiteral("待领取"), QStringLiteral("ready"));
         stateFilter->addItem(QStringLiteral("已取书"), QStringLiteral("fulfilled"));
         stateFilter->addItem(QStringLiteral("已取消"), QStringLiteral("cancelled"));
         stateFilter->addItem(QStringLiteral("已过期"), QStringLiteral("expired"));
@@ -150,6 +151,10 @@ public:
         if (admin)
         {
             headings.append({QStringLiteral("读者"), QStringLiteral("借书证号")});
+        }
+        else
+        {
+            headings.append(QStringLiteral("排队位置"));
         }
         model = configureTable(table, headings, 1);
         if (!admin)
@@ -195,6 +200,15 @@ public:
         connect(refresh, &QPushButton::clicked, this, [this]
         {
             reload();
+        });
+        expiryTimer.setSingleShot(true);
+        expiryTimer.setTimerType(Qt::PreciseTimer);
+        connect(&expiryTimer, &QTimer::timeout, this, [this]
+        {
+            if (isVisible())
+            {
+                reload();
+            }
         });
         connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]
         {
@@ -286,6 +300,7 @@ private:
 
     void reload(const QString &message = {}, const QString &tone = {})
     {
+        expiryTimer.stop();
         const auto id = selectedId();
         reservations.clear();
         coverPaths.clear();
@@ -303,9 +318,20 @@ private:
             {
                 coverPaths = ReaderUi::readRecordCoverPaths(db, *session.readerId, ReaderUi::RecordSource::Reservations);
                 reservations.reserve(readerRecords.size());
+                QDateTime deadline;
                 for (auto &record : readerRecords)
                 {
+                    if (record.status == QStringLiteral("ready") && record.expiresAt.isValid()
+                        && (!deadline.isValid() || record.expiresAt < deadline))
+                    {
+                        deadline = record.expiresAt;
+                    }
                     reservations.append({std::move(record), *session.readerId, {}, {}});
+                }
+                if (deadline.isValid())
+                {
+                    const auto remaining = QDateTime::currentDateTimeUtc().msecsTo(deadline);
+                    expiryTimer.start(remaining > 0 ? static_cast<int>(qMin(remaining, 48LL * 3600000)) : 30000);
                 }
             }
         }
@@ -314,21 +340,19 @@ private:
         {
             LibraUi::setFeedback(status, message, tone);
         }
-        else if (!message.isEmpty())
-        {
-            LibraUi::setFeedback(status, message + QLatin1Char('\n') + loadError, QStringLiteral("error"));
-        }
     }
 
     void render(qint64 id)
     {
         model->removeRows(0, model->rowCount());
         int selectedRow = -1;
+        bool hasReady = false;
+        bool hasWaiting = false;
         for (const auto &record : reservations)
         {
             const auto &reservation = record.reservation;
             const QString stateText = reservationStatus(reservation);
-            if (stateFilter->currentIndex() > 0 && stateFilter->currentText() != stateText)
+            if (stateFilter->currentIndex() > 0 && stateFilter->currentData().toString() != reservation.status)
             {
                 continue;
             }
@@ -336,18 +360,20 @@ private:
             {
                 selectedRow = model->rowCount();
             }
+            hasReady |= reservation.status == QStringLiteral("ready");
+            hasWaiting |= reservation.status == QStringLiteral("waiting");
             auto *number = new QStandardItem(QString::number(reservation.id));
             number->setData(reservation.id, Qt::UserRole);
             auto *state = new QStandardItem(stateText);
-            if (stateText == QStringLiteral("待取书") || stateText == QStringLiteral("排队中"))
+            if (reservation.status == QStringLiteral("waiting"))
             {
                 state->setForeground(QColor("#805316"));
             }
-            else if (stateText == QStringLiteral("已取书"))
+            else if (reservation.status == QStringLiteral("ready") || reservation.status == QStringLiteral("fulfilled"))
             {
                 state->setForeground(QColor("#23634F"));
             }
-            else if (stateText == QStringLiteral("已过期"))
+            else if (reservation.status == QStringLiteral("expired"))
             {
                 state->setForeground(QColor("#9C3944"));
             }
@@ -357,6 +383,11 @@ private:
             if (admin)
             {
                 row.append({new QStandardItem(record.readerName), new QStandardItem(record.cardNumber)});
+            }
+            else
+            {
+                row.append(new QStandardItem(reservation.queuePosition > 0
+                    ? QStringLiteral("第 %1 位").arg(reservation.queuePosition) : QStringLiteral("—")));
             }
             model->appendRow(row);
         }
@@ -379,8 +410,16 @@ private:
         }
         else
         {
-            LibraUi::setFeedback(status, (admin ? QStringLiteral("共 %1 条预约记录")
-                : QStringLiteral("共 %1 条预约。待取书的图书请在截止时间前领取。")).arg(model->rowCount()));
+            auto summary = QStringLiteral("共 %1 条预约记录").arg(model->rowCount());
+            if (!admin && hasReady)
+            {
+                summary += QStringLiteral("。请在截止时间前领取已预留的图书。");
+            }
+            else if (!admin && hasWaiting)
+            {
+                summary += QStringLiteral("。按预约时间排队，刷新可查看最新位置。");
+            }
+            LibraUi::setFeedback(status, summary);
         }
         if (discovery)
         {
@@ -442,6 +481,7 @@ private:
     QPushButton *exportButton;
     QPushButton *discovery = nullptr;
     QComboBox *stateFilter;
+    QTimer expiryTimer;
     QString loadError;
 };
 

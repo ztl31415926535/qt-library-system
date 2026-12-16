@@ -83,7 +83,11 @@ QString listReservations(QSqlDatabase database, const Session &session, QVector<
     }
     DatabaseQuery query(database);
     if (!execute(query, QStringLiteral(
-            "SELECT r.id, r.book_id, b.title, r.status, r.requested_at, r.expires_at "
+            "SELECT r.id, r.book_id, b.title, r.status, r.requested_at, r.expires_at, "
+            "CASE WHEN r.status = 'waiting' THEN (SELECT COUNT(*) FROM reservations q "
+            "WHERE q.book_id = r.book_id AND q.status = 'waiting' "
+            "AND (q.requested_at < r.requested_at OR (q.requested_at = r.requested_at AND q.id <= r.id))) "
+            "ELSE 0 END AS queue_position "
             "FROM reservations r JOIN books b ON b.id = r.book_id WHERE r.reader_id = ? "
             "ORDER BY FIELD(r.status, 'ready', 'waiting', 'fulfilled', 'cancelled', 'expired'), r.requested_at DESC, r.id DESC"),
             {*session.readerId}))
@@ -92,7 +96,9 @@ QString listReservations(QSqlDatabase database, const Session &session, QVector<
     }
     while (query.next())
     {
-        records.append(readReservation(query));
+        auto record = readReservation(query);
+        record.queuePosition = query.value(6).toLongLong();
+        records.append(std::move(record));
     }
     if (query.lastError().isValid())
     {
