@@ -200,6 +200,9 @@ private slots:
 
         QVector<ReaderEvents::Event> events;
         const QDate leap(2024, 2, 29);
+        const QDateTime cutoff(leap, QTime(16, 0), QTimeZone::UTC);
+        QCOMPARE(ReaderEvents::nextMidnight(cutoff.addMSecs(-1)).toUTC(), cutoff);
+        QCOMPARE(ReaderEvents::nextMidnight(cutoff).toUTC(), cutoff.addDays(1));
         const auto previous = leap.addDays(-1);
         const auto next = leap.addDays(1);
         ok(ReaderEvents::queryCalendar(db, a, previous, previous, events));
@@ -658,16 +661,61 @@ private slots:
         });
         ok(openRaceConnection(reviewer));
         ok(Circulation::listLoans(reviewer, *owner.session, records));
+        QCOMPARE(records.size(), 1);
+        const auto firstRequest = records.first().returnRequest;
+        QCOMPARE(firstRequest.state, Circulation::ReturnState::Pending);
+        QVERIFY(!Circulation::requestReturn(shared, winner, id).isEmpty());
+        QVERIFY(!Circulation::renewLoan(shared, winner, id).isEmpty());
+        QVector<Circulation::ReservationRecord> held;
+        QVector<ReaderEvents::Event> events;
+        const QString reason = QStringLiteral("请先交回实体书");
+        const auto checkWaiting = [&](Circulation::ReturnState expected)
+        {
+            ok(Circulation::listLoans(shared, winner, records));
+            QCOMPARE(records.size(), 1);
+            QVERIFY(!records.first().returnedAt.isValid());
+            QCOMPARE(records.first().returnRequest.state, expected);
+            ok(ReaderEvents::queryReminders(shared, winner, events));
+            QCOMPARE(events.size(), 1);
+            QCOMPARE(events.first().kind, ReaderEvents::Kind::Review);
+            QCOMPARE(events.first().review.state, expected);
+            QCOMPARE(events.first().date, records.first().dueDate);
+            if (expected == Circulation::ReturnState::Rejected)
+            {
+                QCOMPARE(events.first().review.reason, reason);
+            }
+            ok(Circulation::listReservations(shared, waiting, held));
+            QCOMPARE(held.size(), 1);
+            QCOMPARE(held.first().status, QStringLiteral("waiting"));
+            QCOMPARE(held.first().queuePosition, 1);
+            QVERIFY(persisted.exec());
+            QVERIFY(persisted.next());
+            QCOMPARE(persisted.value(0).toInt(), 0);
+            QCOMPARE(persisted.value(2).toInt(), 1);
+            persisted.finish();
+        };
+        checkWaiting(Circulation::ReturnState::Pending);
+        ok(Circulation::reviewReturn(reviewer, *owner.session, firstRequest.id, Circulation::ReturnDecision::Reject, reason));
+        checkWaiting(Circulation::ReturnState::Rejected);
+        ok(Circulation::requestReturn(shared, winner, id));
+        checkWaiting(Circulation::ReturnState::Pending);
         const auto request = records.first().returnRequest;
-        QCOMPARE(request.state, Circulation::ReturnState::Pending);
+        QVERIFY(request.id > firstRequest.id);
         ok(Circulation::reviewReturn(reviewer, *owner.session, request.id, Circulation::ReturnDecision::Approve));
         ok(Circulation::listLoans(shared, winner, records));
+        QCOMPARE(records.size(), 1);
         QCOMPARE(records.first().returnRequest.state, Circulation::ReturnState::Approved);
         QVERIFY(records.first().returnedAt.isValid());
-        QVector<Circulation::ReservationRecord> held;
+        ok(ReaderEvents::queryReminders(shared, winner, events));
+        QVERIFY(events.isEmpty());
         ok(Circulation::listReservations(shared, waiting, held));
         QCOMPARE(held.size(), 1);
         QCOMPARE(held.first().status, QStringLiteral("ready"));
+        QCOMPARE(held.first().queuePosition, 0);
+        ok(ReaderEvents::queryReminders(shared, waiting, events));
+        QCOMPARE(events.size(), 1);
+        QCOMPARE(events.first().kind, ReaderEvents::Kind::Pickup);
+        QCOMPARE(events.first().recordId, held.first().id);
         QVERIFY(!Circulation::reviewReturn(reviewer, *owner.session, request.id,
                                            Circulation::ReturnDecision::Approve).isEmpty());
         qInfo() << "Return-review and reservation promotion passed on" << shared.driverName();

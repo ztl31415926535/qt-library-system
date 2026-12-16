@@ -282,6 +282,13 @@ public:
                 LibraUi::setFeedback(status, message, QStringLiteral("success"));
             }
         });
+        if (giveBack)
+        {
+            ReaderLoans::refreshAtMidnight(this, [this]
+            {
+                reload();
+            });
+        }
         reload();
     }
 

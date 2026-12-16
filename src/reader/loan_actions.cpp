@@ -1,9 +1,11 @@
 #include "loan_actions.h"
 #include "../loans/circulation.h"
+#include "../services/reader_events.h"
 #include "../shared/circulation_support.h"
 
 #include <QAbstractButton>
 #include <QMessageBox>
+#include <QTimer>
 #include <utility>
 
 namespace ReaderLoans
@@ -40,6 +42,20 @@ QString Actions::load(QSqlDatabase database, const Accounts::Session &session,
         restricted.insert(query.value(0).toLongLong());
     }
     return query.lastError().isValid() ? databaseError : QString();
+}
+
+void refreshAtMidnight(QWidget *page, const std::function<void()> &refresh)
+{
+    const auto now = QDateTime::currentDateTimeUtc();
+    const auto delay = now.msecsTo(ReaderEvents::nextMidnight(now));
+    QTimer::singleShot(static_cast<int>(delay) + 75, Qt::PreciseTimer, page, [page, refresh]
+    {
+        refreshAtMidnight(page, refresh);
+        if (page->isVisible())
+        {
+            refresh();
+        }
+    });
 }
 
 bool canRequest(const Circulation::LoanRecord &loan)

@@ -199,8 +199,7 @@ protected:
     void scheduleRefresh(const QVector<Event> &events)
     {
         const auto now = QDateTime::currentDateTimeUtc();
-        const auto beijing = beijingTime(now);
-        auto next = beijing.date().addDays(1).startOfDay(beijing.timeZone());
+        auto next = nextMidnight(now);
         for (const auto &event : events)
         {
             if (event.deadlineUtc.isValid() && event.deadlineUtc < next)

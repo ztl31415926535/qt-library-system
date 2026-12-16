@@ -28,6 +28,7 @@ struct Event
 };
 
 QDateTime beijingTime(const QDateTime &utc);
+QDateTime nextMidnight(const QDateTime &now);
 QString queryRemindersAt(QSqlDatabase database, const Accounts::Session &session, const QDateTime &now,
                          QVector<Event> &events);
 QString queryReminders(QSqlDatabase database, const Accounts::Session &session, QVector<Event> &events);

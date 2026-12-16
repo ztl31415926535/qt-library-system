@@ -155,6 +155,12 @@ QDateTime beijingTime(const QDateTime &utc)
     return utc.toTimeZone(QTimeZone(8 * 3600));
 }
 
+QDateTime nextMidnight(const QDateTime &now)
+{
+    const auto local = beijingTime(now);
+    return local.date().addDays(1).startOfDay(local.timeZone());
+}
+
 QString queryReminders(QSqlDatabase database, const Accounts::Session &session, QVector<Event> &events)
 {
     return queryRemindersAt(database, session, QDateTime::currentDateTimeUtc(), events);

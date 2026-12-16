@@ -84,6 +84,11 @@ public:
         loanStatus->setObjectName(QStringLiteral("shelfLoanStatus"));
         loans->addWidget(loanStatus);
         layout->addWidget(borrowed);
+        ReaderLoans::refreshAtMidnight(this, [this]
+        {
+            loanFeedback->hide();
+            refreshLoans();
+        });
         Circulation::onCirculationChanged(database, this, [this]
         {
             if (isVisible())

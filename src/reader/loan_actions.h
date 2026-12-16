@@ -4,6 +4,7 @@
 #include "../shared/circulation_types.h"
 
 #include <QSet>
+#include <functional>
 
 class QWidget;
 
@@ -18,6 +19,7 @@ struct Actions
     bool canRenew(const Circulation::LoanRecord &loan) const;
 };
 
+void refreshAtMidnight(QWidget *page, const std::function<void()> &refresh);
 bool canRequest(const Circulation::LoanRecord &loan);
 QString requestLabel(Circulation::ReturnState state);
 QString describe(const Circulation::ReturnRequest &review);
