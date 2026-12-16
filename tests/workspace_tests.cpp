@@ -1831,6 +1831,84 @@ private slots:
         QTRY_VERIFY(isActionEnabled(window, QStringLiteral("connectionRetryWorkspace")));
     }
 
+    void sharedConfigFailureDoesNotOpenLocalDatabase()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath(QStringLiteral("unavailable.ini"));
+        QFile config(path);
+        QVERIFY(config.open(QIODevice::WriteOnly));
+        config.write("[mysql]\ndriver=LibraMissingTestDriver\ndatabase=isolated\nusername=fixture\n");
+        config.close();
+        const auto previousConfig = qgetenv("QT_LIBRARY_CONFIG");
+        const auto previousPassword = qgetenv("QT_LIBRARY_DB_PASSWORD");
+        const auto cleanup = qScopeGuard([&]
+        {
+            if (previousConfig.isNull())
+            {
+                qunsetenv("QT_LIBRARY_CONFIG");
+            }
+            else
+            {
+                qputenv("QT_LIBRARY_CONFIG", previousConfig);
+            }
+            if (previousPassword.isNull())
+            {
+                qunsetenv("QT_LIBRARY_DB_PASSWORD");
+            }
+            else
+            {
+                qputenv("QT_LIBRARY_DB_PASSWORD", previousPassword);
+            }
+        });
+        qputenv("QT_LIBRARY_CONFIG", path.toUtf8());
+        qputenv("QT_LIBRARY_DB_PASSWORD", QUuid::createUuid().toByteArray());
+        QVERIFY(!initializeDatabase(directory.path()).isEmpty());
+        QVERIFY(!reconnectDatabase(directory.path()).isEmpty());
+        QVERIFY(!QSqlDatabase::contains());
+        QCOMPARE(databaseState().mode, DatabaseMode::Shared);
+        QVERIFY(!databaseState().connected);
+        QCOMPARE(QDir(directory.path()).entryList(QDir::Files).size(), 1);
+    }
+
+    void mixedCalendarAndReminders()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        TestDatabase db(directory.filePath(QStringLiteral("calendar.db")));
+        QVERIFY(db.connection.open());
+        checkSuccess(initializeLocalSchema(db.connection));
+        checkSuccess(ReaderCatalog::seedDemoCatalog(db.connection, ReaderCatalog::seedPath));
+        checkSuccess(seedDemoReaderEvents(db.connection));
+        const auto reader = Accounts::login(db.connection, samplePassword, samplePassword);
+        QVERIFY(reader.session);
+        const auto day = Circulation::businessDate().addDays(-1);
+        QSqlQuery change(db.connection);
+        QVERIFY(change.prepare(QStringLiteral("UPDATE loans SET borrowed_at = ? WHERE returned_at IS NULL AND due_at = ?")));
+        change.addBindValue(QDateTime(day, QTime(4, 0), QTimeZone::UTC).toString(Qt::ISODateWithMs));
+        change.addBindValue(day.addDays(2).toString(Qt::ISODate));
+        QVERIFY(change.exec());
+        QCOMPARE(change.numRowsAffected(), 1);
+        LibraryWindow window(directory.path());
+        window.resize(1440, 900);
+        window.show();
+        login(window, samplePassword, samplePassword);
+        QTRY_VERIFY(isActionEnabled(window, QStringLiteral("readerReminderCount_0")));
+        auto *home = window.findChild<QScrollArea *>("readerHome");
+        QVERIFY(home);
+        QTest::qWait(100);
+        home->verticalScrollBar()->setValue(home->verticalScrollBar()->maximum());
+        capture(window, QStringLiteral("R3-reminders"));
+        QVERIFY(goToPage(window, QStringLiteral("calendar")));
+        auto *calendar = window.findChild<QCalendarWidget *>("borrowMonthView");
+        QVERIFY(calendar);
+        calendar->setSelectedDate(day);
+        QCOMPARE(window.findChildren<QLabel *>("calendarLegend").size(), 3);
+        auto *summary = window.findChild<QLabel *>("calendarDaySummary");
+        QVERIFY(summary && summary->text().contains(QStringLiteral("2 项")));
+        captureSizes(window, QStringLiteral("R3-calendar"));
+    }
+
     void twoReaderReservationRelay()
     {
         QTemporaryDir directory;

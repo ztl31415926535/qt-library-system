@@ -816,7 +816,8 @@ private:
                 else
                 {
                     showReaderRoute(QStringLiteral("loans"));
-                    focusReaderLoan(loans, event.recordId, event.date);
+                    focusReaderLoan(loans, event.recordId,
+                                    event.kind == ReaderEvents::Kind::Borrowed ? QDate() : event.date);
                 }
             };
             auto *home = ReaderEvents::createHome(database, session, openRecord,

@@ -168,11 +168,64 @@ private slots:
         QVERIFY(!Circulation::cancelReservation(db, b, fulfilledId).isEmpty());
         QCOMPARE(book().available, 1);
     }
+    void calendarKeepsBusinessDatesAcrossMidnight()
+    {
+        sql(QStringLiteral("INSERT INTO loans(id,reader_id,book_id,borrowed_at,due_at,returned_at) VALUES "
+                           "(301,%1,%3,'2024-02-28T15:59:59.999','2024-02-29',NULL),"
+                           "(302,%1,%3,'2024-02-28T16:00:00','2024-03-01',NULL),"
+                           "(303,%1,%3,'2024-02-29 15:59:59.999','2024-03-01','2024-02-29T16:00:00'),"
+                           "(304,%1,%3,'2024-02-29T16:00:00.000Z','2024-03-10',NULL),"
+                           "(305,%2,%3,'2024-02-28T16:00:00','2024-02-29',NULL)")
+                .arg(*a.readerId).arg(*b.readerId).arg(bookId));
+
+        QVector<ReaderEvents::Event> events;
+        const QDate leap(2024, 2, 29);
+        const auto previous = leap.addDays(-1);
+        const auto next = leap.addDays(1);
+        ok(ReaderEvents::queryCalendar(db, a, previous, previous, events));
+        QCOMPARE(events.size(), 1);
+        QCOMPARE(events.first().kind, ReaderEvents::Kind::Borrowed);
+        QCOMPARE(events.first().recordId, 301);
+        QCOMPARE(events.first().date, previous);
+
+        ok(ReaderEvents::queryCalendar(db, a, leap, leap, events));
+        QCOMPARE(events.size(), 3);
+        QCOMPARE(events.at(0).recordId, 301);
+        QCOMPARE(events.at(0).kind, ReaderEvents::Kind::Overdue);
+        QCOMPARE(events.at(1).recordId, 302);
+        QCOMPARE(events.at(2).recordId, 303);
+        QVERIFY(!events.at(1).returned);
+        QVERIFY(events.at(2).returned);
+        for (const auto &event : events)
+        {
+            QCOMPARE(event.date, leap);
+            QVERIFY(!event.deadlineUtc.isValid());
+            if (event.recordId != 301)
+            {
+                QCOMPARE(event.kind, ReaderEvents::Kind::Borrowed);
+            }
+        }
+
+        ok(ReaderEvents::queryCalendar(db, a, next, next, events));
+        QCOMPARE(events.size(), 2);
+        QCOMPARE(events.first().recordId, 302);
+        QCOMPARE(events.first().date, next);
+        QCOMPARE(events.last().recordId, 304);
+        QCOMPARE(events.last().date, next);
+        QCOMPARE(events.last().kind, ReaderEvents::Kind::Borrowed);
+        ok(ReaderEvents::queryReminders(db, a, events));
+        for (const auto &event : events)
+        {
+            QVERIFY(event.kind != ReaderEvents::Kind::Borrowed);
+            QVERIFY(event.recordId != 303);
+        }
+    }
+
     void renewalMovesCalendarEventAcrossYear()
     {
         ok(Circulation::borrowBook(db, a, bookId));
         const auto id = currentLoan(a);
-        const QDate endOfYear(Circulation::businessDate().year(), 12, 31);
+        const QDate endOfYear(Circulation::businessDate().year() + 1, 12, 31);
         const auto renewed = endOfYear.addDays(14);
         sql(QStringLiteral("UPDATE loans SET due_at='%1' WHERE id=%2")
                 .arg(endOfYear.toString(Qt::ISODate)).arg(id));

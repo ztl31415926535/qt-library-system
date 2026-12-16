@@ -9,6 +9,7 @@
 #include <QCalendarWidget>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QLabel>
 #include <QLocale>
 #include <QLinearGradient>
@@ -18,10 +19,10 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QSet>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSqlDatabase>
+#include <QTextCharFormat>
 #include <QTimer>
 #include <QTimeZone>
 
@@ -33,7 +34,10 @@ namespace ReaderEvents
 {
 namespace
 {
-constexpr std::array<Kind, 3> kinds{Kind::Overdue, Kind::Pickup, Kind::Due};
+constexpr std::array<Kind, 4> kinds
+{
+    Kind::Overdue, Kind::Pickup, Kind::Due, Kind::Review
+};
 
 QString kindText(Kind kind)
 {
@@ -45,6 +49,10 @@ QString kindText(Kind kind)
         return QStringLiteral("待领取");
     case Kind::Due:
         return QStringLiteral("应还");
+    case Kind::Review:
+        return QStringLiteral("还书审核");
+    case Kind::Borrowed:
+        return QStringLiteral("借入");
     }
     return {};
 }
@@ -92,7 +100,17 @@ void addRow(QVBoxLayout *rows, const Event &event, const OpenRecord &openRecord,
     const QString date = event.kind == Kind::Pickup
         ? beijingTime(event.deadlineUtc).toString(QStringLiteral("M月d日 HH:mm"))
         : event.date.toString(QStringLiteral("M月d日"));
-    const QString status = event.kind == Kind::Pickup ? QStringLiteral("领取截止") : kindText(event.kind);
+    QString status = event.kind == Kind::Pickup ? QStringLiteral("领取截止") : kindText(event.kind);
+    if (event.kind == Kind::Borrowed && event.returned)
+    {
+        status = QStringLiteral("借入（已归还）");
+    }
+    else if (event.kind == Kind::Due || event.kind == Kind::Review)
+    {
+        const auto today = Circulation::businessDate();
+        status = event.date == today ? QStringLiteral("今天到期")
+            : event.date < today ? QStringLiteral("已逾期") : QStringLiteral("应还");
+    }
     auto *details = new QWidget;
     auto *description = new QVBoxLayout(details);
     description->setContentsMargins(0, 0, 0, 0);
@@ -111,6 +129,12 @@ void addRow(QVBoxLayout *rows, const Event &event, const OpenRecord &openRecord,
         when->setStyleSheet(QStringLiteral("color: #946015;"));
     }
     description->addWidget(when);
+    if (event.kind == Kind::Review)
+    {
+        auto *review = label(ReaderReturns::describe(event.review), QStringLiteral("returnReviewReminder"));
+        review->setProperty("readerText", "secondary");
+        description->addWidget(review);
+    }
     layout->addWidget(details, 1);
     auto *open = new QPushButton(event.kind == Kind::Pickup ? QStringLiteral("查看预约") : QStringLiteral("查看借阅"));
     open->setObjectName(QStringLiteral("readerEventOpen_%1_%2").arg(static_cast<int>(event.kind)).arg(event.recordId));
@@ -624,7 +648,16 @@ private:
         auto *title = label(book.title);
         title->setProperty("readerText", "bookTitle");
         description->addWidget(title);
-        auto *due = label(loanSummary(loan.date, returned));
+        auto summary = loanSummary(loan.date, returned);
+        const auto review = std::find_if(events.cbegin(), events.cend(), [&loan](const Event &event)
+        {
+            return event.kind == Kind::Review && event.recordId == loan.recordId;
+        });
+        if (!returned.isValid() && review != events.cend())
+        {
+            summary += QStringLiteral(" · ") + ReaderReturns::describe(review->review);
+        }
+        auto *due = label(summary);
         due->setProperty("readerText", "secondary");
         if (!returned.isValid() && loan.kind == Kind::Overdue)
         {
@@ -656,7 +689,7 @@ private:
         const bool loaded = error.isEmpty();
         const bool hasEvents = loaded && !events.isEmpty();
         reminderSection->setVisible(!loaded || hasEvents);
-        retry->setVisible(!loaded);
+        retry->setText(loaded ? QStringLiteral("刷新") : QStringLiteral("重试"));
         for (size_t index = 0; index < kinds.size(); ++index)
         {
             const auto kind = kinds[index];
@@ -664,7 +697,7 @@ private:
             {
                 return event.kind == kind;
             });
-            const QString text = kind == Kind::Due ? QStringLiteral("即将到期") : kindText(kind);
+            const QString text = kind == Kind::Due ? QStringLiteral("近期到期") : kindText(kind);
             counts[index]->setText(QStringLiteral("%1  %2").arg(text, loaded ? QString::number(number) : QStringLiteral("—")));
             counts[index]->setEnabled(loaded && number > 0);
             counts[index]->setVisible(loaded && number > 0);
@@ -720,56 +753,118 @@ private:
     bool expanded = false;
 };
 
+struct CalendarStyle
+{
+    Kind kind;
+    QColor fill;
+    QString legend;
+    QString tag;
+};
+
+const std::array<CalendarStyle, 3> calendarStyles =
+{
+    CalendarStyle
+    {
+        Kind::Borrowed, QColor("#D8E7F8"), QStringLiteral("借入"), QStringLiteral("借")
+    },
+    CalendarStyle
+    {
+        Kind::Due, QColor("#F9E6C7"), QStringLiteral("应还"), QStringLiteral("还")
+    },
+    CalendarStyle
+    {
+        Kind::Pickup, QColor("#D1EBE1"), QStringLiteral("领取截止"), QStringLiteral("领")
+    }
+};
+
 class MonthCalendar final : public QCalendarWidget
 {
 public:
-    QSet<QDate> dueDates;
-    QSet<QDate> pickupDates;
+    void setEvents(const QVector<Event> &events)
+    {
+        days.clear();
+        for (const auto &event : events)
+        {
+            const bool due = event.kind != Kind::Pickup && event.kind != Kind::Borrowed;
+            days[event.date].append(due ? Kind::Due : event.kind);
+        }
+        updateCells();
+    }
 
 protected:
     void paintCell(QPainter *painter, const QRect &rect, QDate date) const override
     {
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
-        const QRect bounds = rect.adjusted(4, 4, -4, -4);
+        const QRect bounds = rect.adjusted(3, 3, -3, -3);
         const bool selected = date == selectedDate();
         const bool inMonth = date.month() == monthShown();
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(QColor(selected ? "#E8EFF9" : inMonth ? "#F5F7FA" : "#F8F9FB"));
-        painter->drawRoundedRect(bounds, 9, 9);
-        auto dayFont = painter->font();
-        dayFont.setPixelSize(16);
-        dayFont.setWeight(selected ? QFont::DemiBold : QFont::Normal);
-        painter->setFont(dayFont);
-        painter->setPen(QColor(selected ? "#365B90" : inMonth ? "#18283E" : "#64748B"));
-        painter->drawText(bounds.adjusted(10, 7, -4, -3), Qt::AlignLeft | Qt::AlignTop, QString::number(date.day()));
-        painter->setPen(Qt::NoPen);
-        const int markY = bounds.bottom() - 8;
-        if (dueDates.contains(date))
+        const auto marks = days.value(date);
+        QList<QColor> colors;
+        QStringList tags;
+        for (const auto &style : calendarStyles)
         {
-            painter->setBrush(QColor("#416BA5"));
-            painter->drawEllipse(QPoint(bounds.left() + 13, markY), 3, 3);
+            if (marks.contains(style.kind))
+            {
+                colors.append(style.fill);
+                tags.append(style.tag);
+            }
         }
-        if (pickupDates.contains(date))
+
+        QPainterPath cell;
+        cell.addRoundedRect(bounds, 8, 8);
+        if (colors.isEmpty())
         {
-            const int x = bounds.left() + (dueDates.contains(date) ? 24 : 13);
-            painter->setBrush(QColor("#946015"));
-            painter->drawPolygon(QPolygon{{x, markY - 4}, {x + 4, markY}, {x, markY + 4}, {x - 4, markY}});
+            painter->fillPath(cell, QColor(selected ? "#E8EFF9" : inMonth ? "#F5F7FA" : "#F8F9FB"));
+        }
+        else
+        {
+            painter->save();
+            painter->setClipPath(cell, Qt::IntersectClip);
+            for (int i = 0; i < colors.size(); ++i)
+            {
+                const int left = i * bounds.width() / colors.size();
+                const int right = (i + 1) * bounds.width() / colors.size();
+                painter->fillRect(bounds.left() + left, bounds.top(), right - left, bounds.height(), colors.at(i));
+            }
+            painter->restore();
+        }
+        if (selected)
+        {
+            painter->strokePath(cell, QPen(QColor("#416BA5"), 2));
+        }
+
+        auto font = painter->font();
+        font.setPixelSize(bounds.height() < 43 ? 15 : 16);
+        font.setWeight(selected ? QFont::DemiBold : QFont::Normal);
+        painter->setFont(font);
+        painter->setPen(QColor(selected ? "#365B90" : inMonth ? "#18283E" : "#64748B"));
+        const int padding = bounds.width() < 64 ? 5 : 9;
+        const int vertical = bounds.height() < 43 ? 2 : 5;
+        const auto content = bounds.adjusted(padding, vertical, -padding, -vertical);
+        const auto day = QString::number(date.day());
+        const auto dayWidth = painter->fontMetrics().horizontalAdvance(day);
+        painter->drawText(content, Qt::AlignLeft | Qt::AlignTop, day);
+        font.setPixelSize(content.width() < 56 ? 11 : 12);
+        painter->setFont(font);
+        const auto count = QStringLiteral("%1项").arg(marks.size());
+        if (marks.size() > 1 && content.width() >= dayWidth + 3 + painter->fontMetrics().horizontalAdvance(count))
+        {
+            painter->drawText(content, Qt::AlignRight | Qt::AlignTop, count);
+        }
+        if (!tags.isEmpty() && content.height() >= 33)
+        {
+            const auto caption = tags.size() == 1 ? kindText(marks.first()) : tags.join(QStringLiteral(" · "));
+            if (painter->fontMetrics().horizontalAdvance(caption) <= content.width())
+            {
+                painter->drawText(content, Qt::AlignLeft | Qt::AlignBottom, caption);
+            }
         }
         painter->restore();
     }
 
-public:
-    void setEvents(const QVector<Event> &events)
-    {
-        dueDates.clear();
-        pickupDates.clear();
-        for (const auto &event : events)
-        {
-            (event.kind == Kind::Pickup ? pickupDates : dueDates).insert(event.date);
-        }
-        updateCells();
-    }
+private:
+    QHash<QDate, QList<Kind>> days;
 };
 
 class CalendarPage final : public EventPage
@@ -803,15 +898,36 @@ public:
         calendar->setFirstDayOfWeek(Qt::Monday);
         calendar->setVerticalHeaderFormat(QCalendarWidget::NoVerticalHeader);
         calendar->setGridVisible(false);
-        calendar->setMinimumHeight(374);
+        QTextCharFormat weekend;
+        weekend.setForeground(QColor("#52647B"));
+        calendar->setWeekdayTextFormat(Qt::Saturday, weekend);
+        calendar->setWeekdayTextFormat(Qt::Sunday, weekend);
+        calendar->setFixedHeight(374);
         calendar->setStyleSheet(QStringLiteral(
             "QWidget#qt_calendar_navigationbar { background: transparent; }"
             "QCalendarWidget#borrowMonthView QToolButton { font-size: 16px; }"));
         calendar->setSelectedDate(Circulation::businessDate());
         month->addWidget(calendar);
-        auto *legend = label(QStringLiteral("● 应还   ◆ 领取截止   ·   北京时间"));
-        legend->setProperty("muted", true);
-        month->addWidget(legend);
+        auto *legend = new QHBoxLayout;
+        legend->setContentsMargins(4, 4, 4, 0);
+        legend->setSpacing(6);
+        for (const auto &style : calendarStyles)
+        {
+            auto *swatch = new QFrame;
+            swatch->setFixedSize(16, 16);
+            swatch->setStyleSheet(QStringLiteral("background: %1; border-radius: 4px;").arg(style.fill.name()));
+            legend->addWidget(swatch);
+            auto *text = label(style.legend, QStringLiteral("calendarLegend"));
+            text->setProperty("readerText", "secondary");
+            legend->addWidget(text);
+            legend->addSpacing(12);
+        }
+        legend->addStretch();
+        auto *zone = label(QStringLiteral("北京时间"));
+        zone->setProperty("muted", true);
+        legend->addWidget(zone);
+        month->addLayout(legend);
+        month->addStretch();
 
         auto *details = new QVBoxLayout(panel(columnsLayout, 1));
         details->setContentsMargins(20, 18, 20, 18);
@@ -824,10 +940,20 @@ public:
         details->addWidget(dateLabel);
         status = label({}, QStringLiteral("calendarEventStatus"));
         details->addWidget(status);
-        rows = new QVBoxLayout;
-        rows->setSpacing(14);
-        details->addLayout(rows);
-        details->addStretch();
+        dayEvents = new QScrollArea;
+        dayEvents->setObjectName(QStringLiteral("calendarDayEvents"));
+        dayEvents->setWidgetResizable(true);
+        dayEvents->setFrameShape(QFrame::NoFrame);
+        dayEvents->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        dayEvents->setMinimumHeight(220);
+        auto *dayRows = new QWidget;
+        rows = new QVBoxLayout(dayRows);
+        rows->setContentsMargins(0, 0, 4, 0);
+        rows->setSpacing(12);
+        dayEvents->setWidget(dayRows);
+        dayRows->setAutoFillBackground(false);
+        dayEvents->viewport()->setAutoFillBackground(false);
+        details->addWidget(dayEvents, 1);
         layout->addStretch(1);
 
         connect(calendar, &QCalendarWidget::currentPageChanged, this, [this](int year, int month)
@@ -865,7 +991,7 @@ protected:
         {
             columnsLayout->setDirection(direction);
         }
-        calendar->setMinimumHeight(qBound(374, viewport()->height() - 112, 572));
+        calendar->setFixedHeight(qBound(338, viewport()->height() - 124, 572));
     }
 
 private:
@@ -882,7 +1008,7 @@ private:
         if (error.isEmpty())
         {
             const QDate first(calendar->yearShown(), calendar->monthShown(), 1);
-            const auto gridStart = first.addDays(1 - first.dayOfWeek());
+            const auto gridStart = first.addDays(first.dayOfWeek() == Qt::Monday ? -7 : 1 - first.dayOfWeek());
             error = queryCalendar(database, session, gridStart, gridStart.addDays(41), events);
         }
         calendar->setEvents(events);
@@ -897,6 +1023,7 @@ private:
     {
         replaceRows(rows);
         const auto day = calendar->selectedDate();
+        dayEvents->verticalScrollBar()->setValue(0);
         dateLabel->setText(day.toString(QStringLiteral("M月d日")));
         int count = 0;
         for (const auto &event : events)
@@ -907,6 +1034,7 @@ private:
                 ++count;
             }
         }
+        rows->addStretch(1);
         if (count)
         {
             dateLabel->setText(QStringLiteral("%1 · %2 项").arg(dateLabel->text()).arg(count));
@@ -918,6 +1046,7 @@ private:
 
     QBoxLayout *columnsLayout;
     MonthCalendar *calendar;
+    QScrollArea *dayEvents;
     QLabel *dateLabel;
     QLabel *status;
     QVBoxLayout *rows;
