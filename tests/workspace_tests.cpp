@@ -1358,6 +1358,25 @@ private slots:
         auto *topics = window.findChild<QWidget *>("themeSelection");
         QVERIFY(topics && topics->isVisible());
         capture(window, QStringLiteral("成员4-04-主题分类"));
+        auto *preview = visibleChild<QPushButton>(window, QStringLiteral("themePreview_literature"));
+        QVERIFY(preview);
+        auto *intro = preview->findChild<QLabel *>("themeIntro_literature");
+        QVERIFY(intro && !intro->text().trimmed().isEmpty());
+        auto *cover = preview->findChild<QLabel *>("themeCover_literature");
+        QVERIFY(cover && cover->height() * 2 == cover->width() * 3);
+        const auto previewId = preview->property("bookId").toLongLong();
+        QVERIFY(previewId > 0);
+        auto *scroll = window.findChild<QScrollArea *>("themeScroll");
+        QVERIFY(scroll);
+        scroll->verticalScrollBar()->setValue(80);
+        const auto position = scroll->verticalScrollBar()->value();
+        QVERIFY(position > 0);
+        preview->click();
+        QCOMPARE(window.findChild<QWidget *>("bookDetail")->property("bookId").toLongLong(), previewId);
+        capture(window, QStringLiteral("R3-detail"));
+        clickVisible(window, QStringLiteral("readerBack"));
+        QTRY_VERIFY(topics->isVisible());
+        QTRY_COMPARE(scroll->verticalScrollBar()->value(), position);
         for (const auto &topic : {QStringLiteral("cpp"), QStringLiteral("scienceFiction"), QStringLiteral("history")})
         {
             clickVisible(window, QStringLiteral("readerTopic_%1").arg(topic));

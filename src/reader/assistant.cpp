@@ -2,10 +2,12 @@
 
 #include "book_card.h"
 #include "reader_model.h"
+#include "themes.h"
 #include "../ui_visuals.h"
 
 #include <QAction>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QMenu>
@@ -119,27 +121,6 @@ void updateStock(QLabel *label, const ReaderCatalog::Book &book, bool valid)
     LibraUi::setFeedback(label, QStringLiteral("馆藏状态暂不可用"));
 }
 
-struct Topic
-{
-    const char *key;
-    QString title;
-    QString description;
-    QStringList terms;
-    QString category;
-};
-
-const Topic topics[]
-{
-    {"cpp", QStringLiteral("C++ 入门"), QStringLiteral("从语言基础、练习到面向对象编程"),
-     {QStringLiteral("C++"), QStringLiteral("C Plus Plus")}, {}},
-    {"scienceFiction", QStringLiteral("科幻阅读"), QStringLiteral("阅读关于未来科技与人类社会的科幻作品"),
-     {QStringLiteral("科幻"), QStringLiteral("科学幻想"), QStringLiteral("Science Fiction")}, {}},
-    {"history", QStringLiteral("历史入门"), QStringLiteral("从历史通识到不同时期的专题读物"),
-     {QStringLiteral("历史"), QStringLiteral("文明史"), QStringLiteral("中国史"), QStringLiteral("世界史"),
-      QStringLiteral("史记"), QStringLiteral("明史"), QStringLiteral("清史"), QStringLiteral("社会史")},
-     QStringLiteral("历史与人文")}
-};
-
 class ThemePage final : public QWidget
 {
 public:
@@ -149,90 +130,71 @@ public:
     {
         setObjectName(QStringLiteral("readerThemes"));
         auto *layout = new QVBoxLayout(this);
-        layout->setContentsMargins(0, 0, 0, 0);
-        route = new QStackedWidget;
-        layout->addWidget(route);
-
-        selection = new QWidget;
-        selection->setObjectName(QStringLiteral("themeSelection"));
-        auto *selectionLayout = new QVBoxLayout(selection);
-        selectionLayout->setContentsMargins(0, 8, 0, 0);
-        selectionLayout->setSpacing(10);
-        auto *selectionTitle = textLabel(QStringLiteral("主题书单"));
-        selectionTitle->setObjectName(QStringLiteral("pageTitle"));
-        selectionLayout->addWidget(selectionTitle);
-        for (const auto &topic : topics)
-        {
-            auto *entry = new ReaderUi::Button(topic.title);
-            entry->setObjectName(QStringLiteral("readerTopic_%1").arg(QString::fromLatin1(topic.key)));
-            entry->setAccessibleDescription(topic.description);
-            entry->setStyleSheet(QStringLiteral("text-align: left; font-weight: 600;"));
-            entry->setMinimumHeight(46);
-            selectionLayout->addWidget(entry);
-            selectionLayout->addWidget(textLabel(topic.description, true));
-            selectionLayout->addSpacing(6);
-            connect(entry, &QPushButton::clicked, this, [this, chosen = &topic]
-            {
-                activeTopic = chosen;
-                scroll->verticalScrollBar()->setValue(0);
-                load(true);
-                route->setCurrentWidget(results);
-                back->setFocus(Qt::OtherFocusReason);
-            });
-        }
-        selectionLayout->addStretch();
-        route->addWidget(selection);
-
-        results = new QWidget;
-        auto *resultLayout = new QVBoxLayout(results);
-        resultLayout->setContentsMargins(0, 8, 0, 0);
-        resultLayout->setSpacing(10);
+        layout->setContentsMargins(6, 8, 0, 0);
+        layout->setSpacing(12);
         auto *actions = new QHBoxLayout;
-        back = new ReaderUi::Button(QStringLiteral("全部主题"));
+        back = new ReaderUi::Button(QStringLiteral("‹  全部主题"));
         back->setObjectName(QStringLiteral("themeBack"));
+        back->setProperty("readerLink", true);
         actions->addWidget(back);
-        actions->addStretch();
+        title = textLabel({});
+        title->setProperty("readerText", "section");
+        actions->addWidget(title);
+        status = textLabel({}, true);
+        status->setObjectName(QStringLiteral("themeStatus"));
+        actions->addWidget(status, 1);
         auto *refresh = new ReaderUi::Button(QStringLiteral("刷新"));
         refresh->setObjectName(QStringLiteral("themeRefresh"));
         actions->addWidget(refresh);
-        resultLayout->addLayout(actions);
-        title = textLabel({});
-        title->setObjectName(QStringLiteral("pageTitle"));
-        resultLayout->addWidget(title);
-        status = textLabel({}, true);
-        status->setObjectName(QStringLiteral("themeStatus"));
-        resultLayout->addWidget(status);
+        layout->addLayout(actions);
+
         scroll = new QScrollArea;
         scroll->setObjectName(QStringLiteral("themeScroll"));
-        scroll->viewport()->setObjectName(QStringLiteral("themeViewport"));
-        scroll->setStyleSheet(QStringLiteral(
-            "QScrollArea#themeScroll, QWidget#themeViewport, QWidget#themeCards "
-            "{ background: #F5F7FA; border: none; }"));
+        scroll->setProperty("readerPane", true);
         scroll->setWidgetResizable(true);
         scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         scroll->setFrameShape(QFrame::NoFrame);
-        auto *cards = new QWidget;
+        auto *body = new QWidget;
+        body->setProperty("readerCanvas", true);
+        auto *content = new QVBoxLayout(body);
+        content->setContentsMargins(0, 0, 12, 12);
+        content->setSizeConstraint(QLayout::SetMinAndMaxSize);
+        selection = new QWidget;
+        selection->setObjectName(QStringLiteral("themeSelection"));
+        grid = new QGridLayout(selection);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setSpacing(16);
+        content->addWidget(selection);
+        cards = new QWidget;
         cards->setObjectName(QStringLiteral("themeCards"));
         cardLayout = new QVBoxLayout(cards);
-        cardLayout->setContentsMargins(0, 0, 12, 0);
+        cardLayout->setContentsMargins(0, 0, 0, 0);
         cardLayout->setSpacing(12);
-        scroll->setWidget(cards);
-        resultLayout->addWidget(scroll, 1);
-        route->addWidget(results);
+        content->addWidget(cards);
+        content->addStretch();
+        scroll->setWidget(body);
+        layout->addWidget(scroll, 1);
+
         connect(refresh, &QPushButton::clicked, this, [this]
         {
             load(true);
         });
         connect(back, &QPushButton::clicked, this, [this]
         {
-            model.cancel();
-            const auto previousKey = QString::fromLatin1(activeTopic->key);
+            const auto key = activeTopic->key;
             activeTopic = nullptr;
-            route->setCurrentWidget(selection);
-            if (auto *entry = selection->findChild<QPushButton *>(QStringLiteral("readerTopic_%1").arg(previousKey)))
+            load(true);
+            if (auto *entry = selection->findChild<QPushButton *>(QStringLiteral("readerTopic_") + key))
             {
                 entry->setFocus(Qt::OtherFocusReason);
             }
+            QTimer::singleShot(0, this, [this]
+            {
+                if (!activeTopic)
+                {
+                    scroll->verticalScrollBar()->setValue(overviewPosition);
+                }
+            });
         });
     }
 
@@ -240,13 +202,108 @@ protected:
     void showEvent(QShowEvent *event) override
     {
         QWidget::showEvent(event);
-        if (activeTopic)
+        load(false);
+    }
+
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QWidget::resizeEvent(event);
+        const int next = width() >= 830 ? 2 : 1;
+        if (next != columns)
         {
-            load(false);
+            columns = next;
+            arrangeGroups();
         }
     }
 
 private:
+    void arrangeGroups()
+    {
+        while (auto *item = grid->takeAt(0))
+        {
+            delete item;
+        }
+        grid->setColumnStretch(0, 1);
+        grid->setColumnStretch(1, columns == 2 ? 1 : 0);
+        for (int i = 0; i < groups.size(); ++i)
+        {
+            grid->addWidget(groups.at(i), i / columns, i % columns);
+            groups.at(i)->show();
+        }
+    }
+
+    QWidget *createGroup(const ReaderThemes::Topic &topic, const ReaderCatalog::Book &book)
+    {
+        auto *panel = new QFrame;
+        panel->setProperty("readerCollectionSurface", true);
+        auto *layout = new QVBoxLayout(panel);
+        layout->setContentsMargins(18, 14, 18, 14);
+        layout->setSpacing(6);
+        auto *heading = new QHBoxLayout;
+        auto *name = textLabel(topic.title);
+        name->setStyleSheet(QStringLiteral("font-size: 19px; font-weight: 600;"));
+        heading->addWidget(name, 1);
+        auto *entry = new ReaderUi::Button(QStringLiteral("查看书单  ›"));
+        entry->setProperty("readerLink", true);
+        entry->setCursor(Qt::PointingHandCursor);
+        entry->setObjectName(QStringLiteral("readerTopic_") + topic.key);
+        entry->setAccessibleName(QStringLiteral("查看%1书单").arg(topic.title));
+        entry->setAccessibleDescription(topic.description);
+        heading->addWidget(entry);
+        layout->addLayout(heading);
+        layout->addWidget(textLabel(topic.description, true));
+        layout->addSpacing(4);
+        connect(entry, &QPushButton::clicked, this, [this, chosen = &topic]
+        {
+            overviewPosition = scroll->verticalScrollBar()->value();
+            activeTopic = chosen;
+            load(true);
+            back->setFocus(Qt::OtherFocusReason);
+            scroll->verticalScrollBar()->setValue(0);
+        });
+
+        auto *preview = new ReaderUi::Button;
+        preview->setObjectName(QStringLiteral("themePreview_") + topic.key);
+        preview->setProperty("readerCard", "theme");
+        preview->setProperty("bookId", book.id);
+        preview->setCursor(Qt::PointingHandCursor);
+        preview->setAccessibleName(QStringLiteral("查看《%1》详情，%2").arg(book.title, book.author));
+        preview->setAccessibleDescription(ReaderThemes::introduction(book));
+        preview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        auto *row = new QHBoxLayout(preview);
+        row->setContentsMargins(6, 6, 6, 6);
+        row->setSpacing(16);
+        auto *cover = new ReaderUi::BookCover(84, preview);
+        cover->setObjectName(QStringLiteral("themeCover_") + topic.key);
+        cover->setBook(book);
+        row->addWidget(cover);
+        auto *info = new QVBoxLayout;
+        info->setSpacing(5);
+        info->addStretch();
+        const auto addLine = [info](const QString &text, const char *role)
+        {
+            auto *line = textLabel(text);
+            line->setProperty("readerText", role);
+            line->setAttribute(Qt::WA_TransparentForMouseEvents);
+            line->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            info->addWidget(line);
+            return line;
+        };
+        addLine(book.title, "bookTitle");
+        addLine(book.author, "secondary");
+        info->addSpacing(2);
+        auto *intro = addLine(preview->accessibleDescription(), "body");
+        intro->setObjectName(QStringLiteral("themeIntro_") + topic.key);
+        info->addStretch();
+        row->addLayout(info, 1);
+        layout->addWidget(preview);
+        connect(preview, &QPushButton::clicked, this, [this, id = book.id]
+        {
+            openBookDetail(id);
+        });
+        return panel;
+    }
+
     void load(bool requestModel)
     {
         if (requestModel)
@@ -255,33 +312,58 @@ private:
             modelThemes.clear();
             pending = false;
         }
-        title->setText(activeTopic->title);
-        ReaderCatalog::SearchIntent criteria;
-        criteria.keywords = activeTopic->terms;
-        criteria.categoryFilter = activeTopic->category;
-        QVector<ReaderCatalog::Book> books;
+        const int scrollPosition = scroll->verticalScrollBar()->value();
+        QVector<ReaderCatalog::Book> catalog;
         auto error = synchronizeStock ? synchronizeStock() : QString{};
         if (error.isEmpty())
         {
-            error = library.recommend(activeTopic->title, criteria, books);
+            error = library.list({}, catalog);
         }
-        const bool ask = requestModel && error.isEmpty() && !books.isEmpty() && model.isConfigured();
-        pending = pending || ask;
-        render(books, error);
-        if (ask)
+        const auto lists = ReaderThemes::groupBooks(catalog);
+        back->setVisible(activeTopic != nullptr);
+        selection->setVisible(!activeTopic);
+        cards->setVisible(activeTopic != nullptr);
+        if (!activeTopic)
         {
-            model.recommendThemes(activeTopic->title, books, [this](std::optional<ThemesByBook> choices)
+            title->setText(QStringLiteral("主题书单"));
+            qDeleteAll(groups);
+            groups.clear();
+            for (const auto &topic : ReaderThemes::topics)
             {
-                pending = false;
-                modelThemes = choices.value_or(ThemesByBook{});
-                load(false);
-            });
+                const auto found = lists.constFind(topic.key);
+                if (found != lists.cend())
+                {
+                    groups.append(createGroup(topic, found.value().first()));
+                }
+            }
+            arrangeGroups();
+            const auto empty = groups.isEmpty() ? QStringLiteral("本馆暂无可展示的主题图书。") : QString{};
+            LibraUi::setFeedback(status, error.isEmpty() ? empty : error,
+                                 error.isEmpty() ? QString{} : QStringLiteral("error"));
         }
+        else
+        {
+            title->setText(activeTopic->title);
+            auto books = lists.value(activeTopic->key).mid(0, 5);
+            const bool ask = requestModel && error.isEmpty() && !books.isEmpty() && model.isConfigured();
+            pending = pending || ask;
+            render(books, error);
+            if (ask)
+            {
+                model.recommendThemes(activeTopic->title, books, [this](std::optional<ThemesByBook> choices)
+                {
+                    pending = false;
+                    modelThemes = choices.value_or(ThemesByBook{});
+                    load(false);
+                });
+            }
+        }
+        scroll->widget()->layout()->activate();
+        scroll->verticalScrollBar()->setValue(scrollPosition);
     }
 
     void render(QVector<ReaderCatalog::Book> &books, const QString &error)
     {
-        const int scrollPosition = scroll->verticalScrollBar()->value();
         while (auto *item = cardLayout->takeAt(0))
         {
             delete item->widget();
@@ -316,21 +398,19 @@ private:
         });
         const auto mode = pending ? QStringLiteral("正在请求 AI 辅助排序")
                                   : selected.isEmpty() ? QStringLiteral("本地匹配") : QStringLiteral("AI 辅助排序");
-        LibraUi::setFeedback(status, QStringLiteral("%1 · %2 本馆藏").arg(mode).arg(books.size()));
+        LibraUi::setFeedback(status, QStringLiteral("%1 · 精选 %2 本").arg(mode).arg(books.size()));
         for (const auto &book : books)
         {
             appendBook(book, selected.value(book.id));
         }
-        cardLayout->addStretch();
-        cardLayout->activate();
-        scroll->verticalScrollBar()->setValue(scrollPosition);
     }
 
     void appendBook(const ReaderCatalog::Book &book, const QStringList &modelLabels)
     {
-        auto *row = new QWidget;
+        auto *row = new QFrame;
+        row->setProperty("readerCollectionSurface", true);
         auto *layout = new QVBoxLayout(row);
-        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setContentsMargins(14, 10, 14, 16);
         layout->setSpacing(4);
         auto *card = ReaderUi::bookCard(book, ReaderUi::CardLayout::Compact);
         card->setObjectName(QStringLiteral("themeBook_%1").arg(book.id));
@@ -347,8 +427,7 @@ private:
         stock->setObjectName(QStringLiteral("themeStock_%1").arg(book.id));
         updateStock(stock, book, true);
         details->addWidget(stock);
-        const auto matches = ReaderCatalog::matchedTerms(book, activeTopic->terms).mid(0, 2).join(QStringLiteral("、"));
-        auto reason = QStringLiteral("推荐理由 · 匹配 %1").arg(matches);
+        auto reason = ReaderThemes::introduction(book);
         if (!modelLabels.isEmpty())
         {
             reason += QStringLiteral("　馆藏标签 · %1").arg(modelLabels.join(QStringLiteral("、")));
@@ -365,10 +444,13 @@ private:
     std::function<QString()> synchronizeStock;
     Model model;
     ThemesByBook modelThemes;
-    const Topic *activeTopic = nullptr;
-    QStackedWidget *route = nullptr;
+    const ReaderThemes::Topic *activeTopic = nullptr;
     QWidget *selection = nullptr;
-    QWidget *results = nullptr;
+    QWidget *cards = nullptr;
+    QGridLayout *grid = nullptr;
+    QVector<QWidget *> groups;
+    int columns = 1;
+    int overviewPosition = 0;
     QScrollArea *scroll = nullptr;
     QVBoxLayout *cardLayout = nullptr;
     QPushButton *back = nullptr;

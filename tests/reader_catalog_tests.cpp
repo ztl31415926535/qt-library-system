@@ -2,8 +2,10 @@
 #include "reader/catalog_data.h"
 #include "reader/catalog_import.h"
 #include "reader/favorites.h"
+#include "reader/themes.h"
 
 #include <QFile>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -328,6 +330,74 @@ private slots:
         f.author=QStringLiteral("' OR 1=1 --");
         QCOMPARE(library.search({},f,books),QString());QVERIFY(books.isEmpty());
     }
+    void themesFollowLiveCatalogAndBundledCovers()
+    {
+        LocalDatabase database;
+        auto db = database.db;
+        QVERIFY(db.open());
+        QCOMPARE(initializeLocalSchema(db), QString());
+        QCOMPARE(seedDemoCatalog(db, seedPath), QString());
+        Library library(db);
+        QVector<Book> books;
+        QCOMPARE(library.list({}, books), QString());
+        const auto groups = ReaderThemes::groupBooks(books);
+        for (const auto &topic : ReaderThemes::topics)
+        {
+            const auto selected = groups.value(topic.key);
+            QVERIFY2(!selected.isEmpty(), qPrintable(topic.title));
+            const auto &preview = selected.first();
+            Book detail;
+            QCOMPARE(library.detail(preview.id, detail), QString());
+            QCOMPARE(preview.title, detail.title);
+            QVERIFY(!preview.description.isEmpty());
+            QVERIFY(preview.description.startsWith(ReaderThemes::introduction(preview)));
+            if (topic.key == QStringLiteral("cpp"))
+            {
+                QVERIFY(preview.coverPath.isEmpty());
+            }
+            else
+            {
+                QVERIFY(preview.coverPath.startsWith(QStringLiteral(":/reader/")));
+                QVERIFY(!QImage(preview.coverPath).isNull());
+            }
+        }
+        const auto fiction = groups.value(QStringLiteral("scienceFiction")).first();
+        QCOMPARE(fiction.isbn, spaceIsbn);
+        QCOMPARE(groups.value(QStringLiteral("literature")).first().isbn, aliveIsbn);
+        QVERIFY(execute(db, QStringLiteral("UPDATE books SET is_active=0 WHERE id=%1").arg(fiction.id)));
+        QCOMPARE(library.list({}, books), QString());
+        const auto updated = ReaderThemes::groupBooks(books).value(QStringLiteral("scienceFiction"));
+        QVERIFY(!updated.isEmpty());
+        QVERIFY(updated.first().id != fiction.id);
+
+        Book primer;
+        primer.title = QStringLiteral("C++ Primer");
+        primer.author = QStringLiteral("Stanley B. Lippman");
+        QVERIFY(ReaderThemes::introduction(primer).contains(QStringLiteral("标准库")));
+        primer.author = QStringLiteral("不同作者");
+        QCOMPARE(ReaderThemes::introduction(primer), QStringLiteral("暂无内容简介。"));
+
+        Book missing = fiction;
+        missing.author.clear();
+        missing.description.clear();
+        missing.tags.clear();
+        for (const auto &path : QStringList
+             {
+                 QStringLiteral(":/reader/covers/missing.jpg"),
+                 QStringLiteral("covers/missing.jpg")
+             })
+        {
+            missing.coverPath = path;
+            const auto list = ReaderThemes::groupBooks({missing}).value(QStringLiteral("scienceFiction"));
+            QCOMPARE(list.size(), 1);
+            QVERIFY(list.first().coverPath.isEmpty());
+            QCOMPARE(ReaderThemes::introduction(list.first()), QStringLiteral("暂无内容简介。"));
+        }
+        QVERIFY(execute(db, QStringLiteral("UPDATE books SET is_active=0")));
+        QCOMPARE(library.list({}, books), QString());
+        QVERIFY(ReaderThemes::groupBooks(books).isEmpty());
+    }
+
     void demoRepeatKeepsTheSameEvents()
     {
         LocalDatabase database;
