@@ -20,6 +20,7 @@
 #include <QFontDatabase>
 #include <QHash>
 #include <QImage>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -816,7 +817,7 @@ private slots:
         QVERIFY(adminLoans.contains(QStringLiteral("借阅编号,图书,读者,借书证号,")));
         QVERIFY(adminLoans.contains(quotedTitle) && adminLoans.contains(QStringLiteral(",0001,")));
         QVERIFY(!adminLoans.contains(returnedTitle) && !adminLoans.contains(otherTitle));
-        QVERIFY(adminLoans.endsWith(QStringLiteral("已逾期\r\n")));
+        QVERIFY(adminLoans.endsWith(QStringLiteral("已逾期,—\r\n")));
 
         auto *tabs = window.findChild<QTabWidget *>("circulationTabs");
         QVERIFY(tabs && tabs->count() == 3);
@@ -989,17 +990,36 @@ private slots:
         QTRY_VERIFY(window.findChild<QLabel *>("overviewBookTitles")->isVisible());
         QTRY_VERIFY(window.findChild<QLabel *>("overviewOverdueLoans")->isVisible());
         window.resize(1440, 900);
-        auto *recentLoans = window.findChild<QTableView *>("overviewRecentLoans");
-        QVERIFY(recentLoans);
-        QCOMPARE(recentLoans->model()->rowCount(), 3);
-        QCOMPARE(recentLoans->model()->index(0, 0).data().toString(), QStringLiteral("C++ Primer"));
+        QVERIFY(!window.findChild<QTableView *>("overviewRecentLoans"));
+        QVERIFY(!window.findChild<QWidget *>("overviewInsight"));
+        auto *popularPie = window.findChild<QWidget *>("overviewPopularPie");
+        auto *trend = window.findChild<QWidget *>("overviewTrend");
+        QVERIFY(popularPie && trend);
+        QVERIFY(popularPie->accessibleDescription().contains(QStringLiteral("平凡的世界")));
+        QVERIFY(popular->mapTo(&window, QPoint()).y() > trend->mapTo(&window, QPoint()).y() + trend->height());
+        const auto beforeHover = popularPie->grab().toImage();
+        const QPoint hoverPoint(popularPie->rect().center() + QPoint(20, -10));
+        QMouseEvent hover(QEvent::MouseMove, hoverPoint, popularPie->mapToGlobal(hoverPoint),
+                          Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(popularPie, &hover);
+        QVERIFY(popularPie->grab().toImage() != beforeHover);
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(popularPie, &leave);
         captureSizes(window, QStringLiteral("管理员总览"));
+        if (qEnvironmentVariableIsSet("LIBRA_SCREENSHOT_DIR"))
+        {
+            window.resize(1440, 900);
+            from->setDate(date.addDays(-5));
+            to->setDate(today);
+            clickVisible(window, QStringLiteral("overviewApplyDates"));
+            QTRY_VERIFY(popular->model()->rowCount() >= 2);
+            auto *overview = window.findChild<QScrollArea *>("adminOverview");
+            QVERIFY(overview);
+            overview->ensureWidgetVisible(popular, 0, 28);
+            capture(window, QStringLiteral("管理员热门图书"));
+        }
 
-        clickVisible(window, QStringLiteral("overviewOpenCategory"));
-        QCOMPARE(navigation->currentItem()->data(Qt::UserRole).toString(), QStringLiteral("catalog"));
-        auto *adminCategory = window.findChild<QComboBox *>("categoryFilter");
-        QVERIFY(adminCategory);
-        QCOMPARE(adminCategory->currentData().toString(), QStringLiteral("文学"));
+        QVERIFY(goToPage(window, QStringLiteral("catalog")));
         auto *bookTable = window.findChild<QTableView *>("bookTable");
         QVERIFY(bookTable && bookTable->isVisible());
         QVERIFY(goToPage(window, QStringLiteral("readers")));
@@ -1233,8 +1253,9 @@ private slots:
         QVERIFY(loans && loans->isVisible());
         loans->selectRow(0);
         confirmNextDialog();
-        clickVisible(window, QStringLiteral("returnLoan"));
-        QCOMPARE(availableCopies(db.connection, book.id), book.available);
+        clickVisible(window, QStringLiteral("requestReturn"));
+        QCOMPARE(loanValue(window, 9), QStringLiteral("待审核"));
+        QCOMPARE(availableCopies(db.connection, book.id), book.available - 1);
         checkSuccess(library.detail(book.id, books[0]));
         QCOMPARE(books[0].borrowCount, book.borrowCount + 1);
     }
@@ -1371,7 +1392,18 @@ private slots:
                     return loan.title == pickup.title && !loan.returnedAt.isValid();
                 });
                 QVERIFY(collected != activeLoans.cend());
-                checkSuccess(Circulation::returnLoan(db.connection, *reader.session, collected->id));
+                const auto loanId = collected->id;
+                checkSuccess(Circulation::requestReturn(db.connection, *reader.session, loanId));
+                checkSuccess(Circulation::listLoans(db.connection, *reader.session, activeLoans));
+                const auto pending = std::find_if(activeLoans.cbegin(), activeLoans.cend(), [loanId](const auto &loan)
+                {
+                    return loan.id == loanId;
+                });
+                QVERIFY(pending != activeLoans.cend());
+                const auto owner = adminLogin(db.connection);
+                QVERIFY(owner.session);
+                checkSuccess(Circulation::reviewReturn(db.connection, *owner.session, pending->returnRequest.id,
+                                                       Circulation::ReturnDecision::Approve));
                 clickVisible(window, QStringLiteral("themeRefresh"));
                 const auto *after = cards->findChild<QLabel *>(stockName);
                 QVERIFY(after && after->text() == QStringLiteral("当前可借"));
@@ -1891,12 +1923,69 @@ private slots:
             QCOMPARE(loans->selectionModel()->selectedRows().size(), 1);
             const auto loanId = loans->selectionModel()->selectedRows().front().data(Qt::UserRole).toLongLong();
             QVERIFY(loanId > 0);
-            QTRY_VERIFY(isActionEnabled(window, QStringLiteral("returnLoan")));
+            QTRY_VERIFY(isActionEnabled(window, QStringLiteral("requestReturn")));
             confirmNextDialog();
-            clickVisible(window, QStringLiteral("returnLoan"));
-            QCOMPARE(loanValue(window, 8), QStringLiteral("已归还"));
+            clickVisible(window, QStringLiteral("requestReturn"));
+            QCOMPARE(loanValue(window, 9), QStringLiteral("待审核"));
+            QVERIFY(!isActionEnabled(window, QStringLiteral("requestReturn")));
+            QVERIFY(!isActionEnabled(window, QStringLiteral("renewLoan")));
             QCOMPARE(availableCopies(db.connection, bookId), 0);
+            capture(window, QStringLiteral("还书审核-01-读者待审核"));
 
+            const auto openAdminReview = [&] {
+                logout(window);
+                login(window, QStringLiteral("admin"), QStringLiteral("admin"));
+                QTRY_VERIFY(visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
+                QVERIFY(goToPage(window, QStringLiteral("loans")));
+                auto *keyword = visibleChild<QLineEdit>(window, QStringLiteral("loanSearch"));
+                auto *filter = visibleChild<QComboBox>(window, QStringLiteral("loanStateFilter"));
+                auto *adminTable = visibleChild<QTableView>(window, QStringLiteral("loanTable"));
+                QVERIFY(keyword && filter && adminTable);
+                keyword->setText(relayTitle);
+                filter->setCurrentText(QStringLiteral("待审核"));
+                QCOMPARE(adminTable->model()->rowCount(), 1);
+                adminTable->selectRow(0);
+            };
+            openAdminReview();
+            capture(window, QStringLiteral("还书审核-02-管理员待审核"));
+            QTRY_VERIFY(isActionEnabled(window, QStringLiteral("rejectReturn")));
+            QTimer::singleShot(0, []
+            {
+                auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                dialog->setTextValue(QStringLiteral("请先交回实体书"));
+                dialog->accept();
+            });
+            clickVisible(window, QStringLiteral("rejectReturn"));
+            QCOMPARE(availableCopies(db.connection, bookId), 0);
+            QVERIFY(!isActionEnabled(window, QStringLiteral("approveReturn")));
+
+            logout(window);
+            login(window, samplePassword, samplePassword);
+            QTRY_VERIFY(visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
+            QVERIFY(goToPage(window, QStringLiteral("loans")));
+            QCOMPARE(loanValue(window, 9), QStringLiteral("已驳回：请先交回实体书"));
+            loans = visibleChild<QTableView>(window, QStringLiteral("loanTable"));
+            QVERIFY(loans);
+            loans->selectRow(0);
+            capture(window, QStringLiteral("还书审核-03-驳回原因"));
+            confirmNextDialog();
+            clickVisible(window, QStringLiteral("requestReturn"));
+            QCOMPARE(loanValue(window, 9), QStringLiteral("待审核"));
+
+            openAdminReview();
+            confirmNextDialog();
+            clickVisible(window, QStringLiteral("approveReturn"));
+            QCOMPARE(availableCopies(db.connection, bookId), 0);
+            QVERIFY(!isActionEnabled(window, QStringLiteral("approveReturn")));
+
+            logout(window);
+            login(window, samplePassword, samplePassword);
+            QTRY_VERIFY(visibleChild<QListWidget>(window, QStringLiteral("roleNavigation")));
+            QVERIFY(goToPage(window, QStringLiteral("loans")));
+            QCOMPARE(loanValue(window, 8), QStringLiteral("已归还"));
+            QCOMPARE(loanValue(window, 9), QStringLiteral("已通过"));
+            capture(window, QStringLiteral("还书审核-04-通过归还"));
             logout(window);
             login(window, QStringLiteral("relay-reader-b"), QStringLiteral("relay-password-b"));
             QTRY_VERIFY(isActionEnabled(window, QStringLiteral("readerReminderCount_1")));

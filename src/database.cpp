@@ -93,6 +93,13 @@ QString openMysql(const QString &path)
         return QStringLiteral("MySQL 连接成功，请先导入 database/mysql/schema.sql 并检查表的访问权限。");
     }
 
+    if (!query.exec(QStringLiteral(
+            "SELECT id, loan_id, status, requested_at, reviewed_at, reviewed_by, reason "
+            "FROM return_requests WHERE 1 = 0")))
+    {
+        return QStringLiteral("共享库缺少还书审核表，请联系管理员执行 003_return_requests.sql。");
+    }
+
     RuntimeState &state = runtimeState();
     state.mode = DatabaseMode::Shared;
     state.target = QStringLiteral("%1:%2 / %3").arg(host, QString::number(port), schema);

@@ -214,7 +214,8 @@ QString renewLoan(QSqlDatabase database, const Session &session, qint64 loanId)
     DatabaseQuery query(database);
     if (!execute(query, QStringLiteral(
             "SELECT l.due_at, n.loan_id IS NOT NULL, EXISTS(SELECT 1 FROM reservations "
-            "WHERE book_id = ? AND reader_id <> ? AND status IN ('waiting', 'ready')) "
+            "WHERE book_id = ? AND reader_id <> ? AND status IN ('waiting', 'ready')), "
+            "EXISTS(SELECT 1 FROM return_requests WHERE loan_id = l.id AND status = 'pending') "
             "FROM loans l LEFT JOIN loan_renewals n ON n.loan_id = l.id "
             "WHERE l.id = ? AND l.reader_id = ? AND l.returned_at IS NULL"), {book.id, reader, loanId, reader}))
     {
@@ -223,6 +224,10 @@ QString renewLoan(QSqlDatabase database, const Session &session, qint64 loanId)
     if (!query.next())
     {
         return query.lastError().isValid() ? databaseError : QStringLiteral("该笔借阅已经结束。");
+    }
+    if (query.value(3).toBool())
+    {
+        return QStringLiteral("还书申请待审核，暂不能续借。");
     }
     if (!book.active || query.value(0).toDate() < businessDate() || query.value(1).toBool() || query.value(2).toBool())
     {

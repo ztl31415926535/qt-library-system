@@ -6,6 +6,14 @@
 namespace Circulation {
 using namespace Detail;
 namespace {
+ReturnState parseReturnState(const QString &status)
+{
+    if (status == QStringLiteral("pending")) return ReturnState::Pending;
+    if (status == QStringLiteral("approved")) return ReturnState::Approved;
+    if (status == QStringLiteral("rejected")) return ReturnState::Rejected;
+    return ReturnState::None;
+}
+
 QString commitLoanChange(Transaction &transaction)
 {
     if (const auto error = transaction.commitAndNotify(); !error.isEmpty())
@@ -55,9 +63,13 @@ QString listLoans(QSqlDatabase database, const Session &session, QVector<LoanRec
         return error;
     }
     QString sql = QStringLiteral(
-        "SELECT l.id, b.title, r.full_name, r.card_no, l.borrowed_at, l.due_at, l.returned_at, n.loan_id IS NOT NULL "
+        "SELECT l.id, b.title, r.full_name, r.card_no, l.borrowed_at, l.due_at, l.returned_at, "
+        "n.loan_id IS NOT NULL, a.id, a.status, a.reason "
         "FROM loans l JOIN books b ON b.id = l.book_id JOIN readers r ON r.id = l.reader_id "
-        "LEFT JOIN loan_renewals n ON n.loan_id = l.id WHERE 1 = 1");
+        "LEFT JOIN loan_renewals n ON n.loan_id = l.id "
+        "LEFT JOIN return_requests a ON a.id = "
+        "(SELECT MAX(last_request.id) FROM return_requests last_request WHERE last_request.loan_id = l.id) "
+        "WHERE 1 = 1");
     QVariantList parameters;
     if (session.role == Role::Reader)
     {
@@ -79,7 +91,9 @@ QString listLoans(QSqlDatabase database, const Session &session, QVector<LoanRec
     {
         records.append({query.value(0).toLongLong(), query.value(1).toString(), query.value(2).toString(),
                         query.value(3).toString(), utcTime(query, 4), query.value(5).toDate(),
-                        utcTime(query, 6), query.value(7).toInt()});
+                        utcTime(query, 6), query.value(7).toInt(),
+                        {query.value(8).toLongLong(), parseReturnState(query.value(9).toString()),
+                         query.value(10).toString()}});
     }
     if (query.lastError().isValid())
     {
@@ -180,7 +194,7 @@ QString borrowBook(QSqlDatabase database, const Session &session, qint64 bookId,
     return commitLoanChange(transaction);
 }
 
-QString returnLoan(QSqlDatabase database, const Session &session, qint64 loanId)
+QString requestReturn(QSqlDatabase database, const Session &session, qint64 loanId)
 {
     if (const auto error = validateReader(database, session); !error.isEmpty())
     {
@@ -196,6 +210,7 @@ QString returnLoan(QSqlDatabase database, const Session &session, qint64 loanId)
     {
         return databaseError;
     }
+    // Request, renewal and review all serialize on the same book row.
     if (const auto error = lockBook(database, book); !error.isEmpty())
     {
         return error;
@@ -205,19 +220,111 @@ QString returnLoan(QSqlDatabase database, const Session &session, qint64 loanId)
         return error;
     }
     DatabaseQuery query(database);
-    if (!execute(query, QStringLiteral("UPDATE loans SET returned_at = UTC_TIMESTAMP(3) "
-                                     "WHERE id = ? AND reader_id = ? AND returned_at IS NULL"), {loanId, *session.readerId}))
+    if (!execute(query, QStringLiteral(
+            "SELECT EXISTS(SELECT 1 FROM return_requests WHERE loan_id = ? AND status = 'pending') "
+            "FROM loans WHERE id = ? AND reader_id = ? AND returned_at IS NULL"),
+            {loanId, loanId, *session.readerId}))
     {
         return databaseError;
     }
-    if (query.numRowsAffected() != 1)
+    if (!query.next())
     {
-        return QStringLiteral("该笔借阅已经归还，请刷新记录。");
+        return query.lastError().isValid() ? databaseError : QStringLiteral("该笔借阅已结束。");
+    }
+    if (query.value(0).toBool())
+    {
+        return QStringLiteral("该笔还书申请正在审核，请勿重复提交。");
     }
     query.finish();
-    if (const auto error = reconcileStock(database, book); !error.isEmpty())
+    if (!execute(query, QStringLiteral(
+            "INSERT INTO return_requests (loan_id, status, requested_at) VALUES (?, 'pending', UTC_TIMESTAMP(3))"),
+            {loanId}))
+    {
+        return databaseError;
+    }
+    query.finish();
+    return commitLoanChange(transaction);
+}
+
+QString reviewReturn(QSqlDatabase database, const Session &session, qint64 requestId,
+                     ReturnDecision decision, const QString &reason)
+{
+    if (session.role != Role::Admin)
+    {
+        return QStringLiteral("只有管理员可以审核还书申请。");
+    }
+    if (const auto error = Accounts::validateSession(database, session); !error.isEmpty())
     {
         return error;
+    }
+    if (decision != ReturnDecision::Approve && decision != ReturnDecision::Reject)
+    {
+        return QStringLiteral("请选择有效的审核结果。");
+    }
+    const bool approve = decision == ReturnDecision::Approve;
+    const auto explanation = reason.isNull() ? QStringLiteral("") : reason.trimmed();
+    if ((!approve && explanation.isEmpty()) || explanation.size() > 250)
+    {
+        return QStringLiteral("驳回时须填写原因，最多 250 个字符。");
+    }
+
+    DatabaseQuery query(database);
+    if (!execute(query, QStringLiteral(
+            "SELECT l.book_id FROM return_requests a JOIN loans l ON l.id = a.loan_id WHERE a.id = ?"), {requestId}))
+    {
+        return databaseError;
+    }
+    if (!query.next())
+    {
+        return query.lastError().isValid() ? databaseError : QStringLiteral("还书申请不存在。");
+    }
+    BookState book{query.value(0).toLongLong()};
+    query.finish();
+    Transaction transaction(database);
+    if (!transaction.started())
+    {
+        return databaseError;
+    }
+    if (const auto error = lockBook(database, book); !error.isEmpty())
+    {
+        return error;
+    }
+    if (!execute(query, QStringLiteral(
+            "SELECT loan_id FROM return_requests WHERE id = ? AND status = 'pending'"), {requestId}))
+    {
+        return databaseError;
+    }
+    if (!query.next())
+    {
+        return query.lastError().isValid() ? databaseError : QStringLiteral("该申请已审核，请刷新记录。");
+    }
+    const qint64 loanId = query.value(0).toLongLong();
+    query.finish();
+    if (!execute(query, QStringLiteral(
+            "UPDATE return_requests SET status = ?, reviewed_at = UTC_TIMESTAMP(3), reviewed_by = ?, reason = ? "
+            "WHERE id = ? AND status = 'pending'"),
+            {approve ? QStringLiteral("approved") : QStringLiteral("rejected"), session.userId, explanation, requestId})
+        || query.numRowsAffected() != 1)
+    {
+        return databaseError;
+    }
+    query.finish();
+    if (approve)
+    {
+        if (!execute(query, QStringLiteral(
+                "UPDATE loans SET returned_at = UTC_TIMESTAMP(3) WHERE id = ? AND returned_at IS NULL"), {loanId}))
+        {
+            return databaseError;
+        }
+        if (query.numRowsAffected() != 1)
+        {
+            return QStringLiteral("该笔借阅已经归还，请刷新记录。");
+        }
+        query.finish();
+        if (const auto error = reconcileStock(database, book); !error.isEmpty())
+        {
+            return error;
+        }
     }
     return commitLoanChange(transaction);
 }

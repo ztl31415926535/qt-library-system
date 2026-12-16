@@ -64,6 +64,26 @@ class IntegrationTest : public QObject {
         QVector<Circulation::LoanRecord> list; ok(Circulation::listLoans(db,who,list));
         return list.isEmpty()?0:list.first().id;
     }
+    Circulation::ReturnRequest latestReturn(const Accounts::Session &reader, qint64 loanId)
+    {
+        QVector<Circulation::LoanRecord> records;
+        ok(Circulation::listLoans(db, reader, records));
+        for (const auto &loan : records)
+        {
+            if (loan.id == loanId) return loan.returnRequest;
+        }
+        return {};
+    }
+
+    void returnAndApprove(const Accounts::Session &reader, qint64 loanId)
+    {
+        ok(Circulation::requestReturn(db, reader, loanId));
+        const auto request = latestReturn(reader, loanId);
+        QVERIFY(request.id > 0);
+        QCOMPARE(request.state, Circulation::ReturnState::Pending);
+        ok(Circulation::reviewReturn(db, admin, request.id, Circulation::ReturnDecision::Approve));
+    }
+
 private slots:
     void init() {
         db=QSqlDatabase::addDatabase("QSQLITE"); db.setDatabaseName(":memory:"); QVERIFY(db.open());
@@ -84,9 +104,9 @@ private slots:
         QVERIFY(!Accounts::deactivateReader(db,admin,*b.readerId).isEmpty());
         QVERIFY(!Catalog::Service(true,db).setActive(book(),false).isEmpty());
         QVERIFY(!Circulation::renewLoan(db,a,currentLoan(a)).isEmpty());
-        QVERIFY(!Circulation::returnLoan(db,b,currentLoan(a)).isEmpty());
-        const auto loan=currentLoan(a); ok(Circulation::returnLoan(db,a,loan));
-        QVERIFY(!Circulation::returnLoan(db,a,loan).isEmpty());
+        QVERIFY(!Circulation::requestReturn(db,b,currentLoan(a)).isEmpty());
+        const auto loan=currentLoan(a); returnAndApprove(a, loan);
+        QVERIFY(!Circulation::requestReturn(db,a,loan).isEmpty());
         QCOMPARE(book().available,0);
         QVector<Circulation::ReservationRecord> reservations;
         ok(Circulation::listReservations(db,b,reservations)); QCOMPARE(reservations.size(),1);
@@ -94,7 +114,7 @@ private slots:
         QVERIFY(reservations[0].expiresAt.isValid());
         QVERIFY(!Circulation::borrowBook(db,a,bookId).isEmpty());
         ok(Circulation::borrowBook(db,b,bookId,reservations[0].id));
-        ok(Circulation::returnLoan(db,b,currentLoan(b))); QCOMPARE(book().available,1);
+        returnAndApprove(b, currentLoan(b)); QCOMPARE(book().available,1);
         ok(Catalog::Service(true,db).setActive(book(),false));
     }
     void renewAndOverdue() {
@@ -108,7 +128,7 @@ private slots:
     }
     void expirationCancelAndLimit() {
         ok(Circulation::borrowBook(db,a,bookId)); ok(Circulation::reserveBook(db,b,bookId));
-        ok(Circulation::returnLoan(db,a,currentLoan(a)));
+        returnAndApprove(a, currentLoan(a));
         sql("UPDATE reservations SET expires_at='2020-01-01T00:00:00' WHERE status='ready'");
         ok(Circulation::refreshCatalog(db,admin)); QCOMPARE(book().available,1);
         QVector<Circulation::ReservationRecord> list; ok(Circulation::listReservations(db,b,list));
@@ -136,14 +156,14 @@ private slots:
         QVERIFY(reservations.isEmpty());
         ok(Circulation::cancelReservation(db, b, cancelledId));
         QVERIFY(!Circulation::cancelReservation(db, b, cancelledId).isEmpty());
-        ok(Circulation::returnLoan(db, a, aLoan));
+        returnAndApprove(a, aLoan);
         QCOMPARE(book().available, 1);
         QVERIFY(!Circulation::borrowBook(db, b, bookId, cancelledId).isEmpty());
         QCOMPARE(book().available, 1);
 
         ok(Circulation::borrowBook(db, a, bookId));
         ok(Circulation::reserveBook(db, b, bookId));
-        ok(Circulation::returnLoan(db, a, currentLoan(a)));
+        returnAndApprove(a, currentLoan(a));
         ok(Circulation::listReservations(db, b, reservations));
         QCOMPARE(reservations.first().status, QStringLiteral("ready"));
         const auto expiredId = reservations.first().id;
@@ -157,13 +177,13 @@ private slots:
 
         ok(Circulation::borrowBook(db, a, bookId));
         ok(Circulation::reserveBook(db, b, bookId));
-        ok(Circulation::returnLoan(db, a, currentLoan(a)));
+        returnAndApprove(a, currentLoan(a));
         ok(Circulation::listReservations(db, b, reservations));
         QCOMPARE(reservations.first().status, QStringLiteral("ready"));
         const auto fulfilledId = reservations.first().id;
         ok(Circulation::borrowBook(db, b, bookId, fulfilledId));
         QVERIFY(!Circulation::borrowBook(db, b, bookId, fulfilledId).isEmpty());
-        ok(Circulation::returnLoan(db, b, currentLoan(b)));
+        returnAndApprove(b, currentLoan(b));
         QVERIFY(!Circulation::borrowBook(db, b, bookId, fulfilledId).isEmpty());
         QVERIFY(!Circulation::cancelReservation(db, b, fulfilledId).isEmpty());
         QCOMPARE(book().available, 1);
@@ -333,7 +353,7 @@ private slots:
         ok(Circulation::borrowBook(db, a, bookId));
         ok(Circulation::reserveBook(db, b, bookId));
         checkStock(1, 0, 1, 0); // Waiting is not reserved.
-        ok(Circulation::returnLoan(db, a, currentLoan(a)));
+        returnAndApprove(a, currentLoan(a));
         checkStock(1, 0, 0, 1);
 
         auto before = book();
@@ -352,20 +372,20 @@ private slots:
         const auto belowCombined = Circulation::validateTotalCopies(db, admin, bookId, 1);
         QVERIFY(belowCombined.contains(QStringLiteral("不能少于 2 册")));
         QCOMPARE(catalog.save(&before, before.title, before.author, before.category, 1, savedId), belowCombined);
-        ok(Circulation::returnLoan(db, a, currentLoan(a)));
+        returnAndApprove(a, currentLoan(a));
         QVector<Circulation::ReservationRecord> reservations;
         ok(Circulation::listReservations(db, b, reservations));
         QCOMPARE(reservations.size(), 1);
         ok(Circulation::borrowBook(db, b, bookId, reservations.first().id));
         checkStock(2, 1, 1, 0); // Collection replaces the hold with one loan.
-        ok(Circulation::returnLoan(db, b, currentLoan(b)));
+        returnAndApprove(b, currentLoan(b));
         checkStock(2, 2, 0, 0);
 
         before = book();
         ok(catalog.save(&before, before.title, before.author, before.category, 1, savedId));
         ok(Circulation::borrowBook(db, a, bookId));
         ok(Circulation::reserveBook(db, b, bookId));
-        ok(Circulation::returnLoan(db, a, currentLoan(a)));
+        returnAndApprove(a, currentLoan(a));
         sql(QStringLiteral("UPDATE reservations SET expires_at='2000-01-01T00:00:00.000' WHERE status='ready'"));
         // A hold no longer occupies stock once its deadline passes, even before the next refresh.
         QCOMPARE(book().available, 0);
@@ -389,26 +409,79 @@ private slots:
         QTRY_COMPARE(notices, 1);
         const auto id = currentLoan(a);
         QVERIFY(!Circulation::borrowBook(db, a, bookId).isEmpty());
-        QVERIFY(!Circulation::returnLoan(db, b, id).isEmpty());
+        QVERIFY(!Circulation::requestReturn(db, b, id).isEmpty());
         QTest::qWait(15);
         QCOMPARE(notices, 1);
-        ok(Circulation::returnLoan(db, a, id));
+        ok(Circulation::requestReturn(db, a, id));
         QTRY_COMPARE(notices, 2);
-        QVERIFY(!Circulation::returnLoan(db, a, id).isEmpty());
+        const auto pending = latestReturn(a, id);
+        ok(Circulation::reviewReturn(db, admin, pending.id, Circulation::ReturnDecision::Approve));
+        QTRY_COMPARE(notices, 3);
+        QVERIFY(!Circulation::requestReturn(db, a, id).isEmpty());
         QTest::qWait(15);
-        QCOMPARE(notices, 2);
+        QCOMPARE(notices, 3);
 
         ok(Circulation::borrowBook(db, a, bookId));
-        QTRY_COMPARE(notices, 3);
-        ok(Circulation::renewLoan(db, a, currentLoan(a)));
         QTRY_COMPARE(notices, 4);
-        ok(Circulation::reserveBook(db, b, bookId));
+        ok(Circulation::renewLoan(db, a, currentLoan(a)));
         QTRY_COMPARE(notices, 5);
+        ok(Circulation::reserveBook(db, b, bookId));
+        QTRY_COMPARE(notices, 6);
         QVector<Circulation::ReservationRecord> reservations;
         ok(Circulation::listReservations(db, b, reservations));
         QCOMPARE(reservations.size(), 1);
         ok(Circulation::cancelReservation(db, b, reservations.first().id));
-        QTRY_COMPARE(notices, 6);
+        QTRY_COMPARE(notices, 7);
+    }
+
+    void returnReviewProtectsStockAndQueue()
+    {
+        using namespace Circulation;
+        ok(borrowBook(db, a, bookId));
+        const auto loanId = currentLoan(a);
+        QVERIFY(!requestReturn(db, b, loanId).isEmpty());
+        QVERIFY(!requestReturn(db, admin, loanId).isEmpty());
+        ok(requestReturn(db, a, loanId));
+        const auto first = latestReturn(a, loanId);
+        QCOMPARE(first.state, ReturnState::Pending);
+        QVERIFY(!requestReturn(db, a, loanId).isEmpty());
+        QVERIFY(renewLoan(db, a, loanId).contains(QStringLiteral("待审核")));
+        QVERIFY(!reviewReturn(db, b, first.id, ReturnDecision::Approve).isEmpty());
+        QVERIFY(!reviewReturn(db, admin, first.id, ReturnDecision::Reject, QStringLiteral("   ")).isEmpty());
+        QCOMPARE(book().available, 0);
+
+        ok(reserveBook(db, b, bookId));
+        const auto reason = QStringLiteral("请先交回实体书。");
+        ok(reviewReturn(db, admin, first.id, ReturnDecision::Reject, reason));
+        QCOMPARE(latestReturn(a, loanId).state, ReturnState::Rejected);
+        QCOMPARE(latestReturn(a, loanId).reason, reason);
+        QCOMPARE(book().available, 0);
+        QVector<ReservationRecord> reservations;
+        ok(listReservations(db, b, reservations));
+        QCOMPARE(reservations.first().status, QStringLiteral("waiting"));
+        QVERIFY(!reviewReturn(db, admin, first.id, ReturnDecision::Approve).isEmpty());
+
+        ok(requestReturn(db, a, loanId));
+        const auto second = latestReturn(a, loanId);
+        QVERIFY(second.id > first.id);
+        QCOMPARE(second.state, ReturnState::Pending);
+        sql("CREATE TRIGGER fail_return BEFORE UPDATE OF returned_at ON loans BEGIN SELECT RAISE(ABORT,'test'); END");
+        QVERIFY(!reviewReturn(db, admin, second.id, ReturnDecision::Approve).isEmpty());
+        QCOMPARE(latestReturn(a, loanId).state, ReturnState::Pending);
+        QCOMPARE(book().available, 0);
+        sql("DROP TRIGGER fail_return");
+
+        ok(reviewReturn(db, admin, second.id, ReturnDecision::Approve));
+        QVector<LoanRecord> loans;
+        ok(listLoans(db, a, loans));
+        QCOMPARE(loans.size(), 1);
+        QVERIFY(loans.first().returnedAt.isValid());
+        QCOMPARE(loans.first().returnRequest.state, ReturnState::Approved);
+        QCOMPARE(book().available, 0);
+        ok(listReservations(db, b, reservations));
+        QCOMPARE(reservations.first().status, QStringLiteral("ready"));
+        QVERIFY(!reviewReturn(db, admin, second.id, ReturnDecision::Approve).isEmpty());
+        QCOMPARE(book().available, 0);
     }
 
     void twoConnectionsCompeteForLastCopy()
@@ -509,7 +582,42 @@ private slots:
         QCOMPARE(persisted.value(0).toInt(), 0);
         QCOMPARE(persisted.value(1).toInt(), 1);
         QCOMPARE(persisted.value(2).toInt(), 1);
+        persisted.finish();
         qInfo() << "Last-copy race passed on" << shared.driverName();
+
+        const auto &winner = one.operationError.isEmpty() ? *readerA.session : *readerB.session;
+        const auto &waiting = one.operationError.isEmpty() ? *readerB.session : *readerA.session;
+        const auto owner = Accounts::login(shared, mysql ? QStringLiteral("demo_admin") : QStringLiteral("admin"),
+                                          mysql ? password : QStringLiteral("admin"));
+        QVERIFY(owner.session);
+        QVector<Circulation::LoanRecord> records;
+        ok(Circulation::listLoans(shared, winner, records));
+        QCOMPARE(records.size(), 1);
+        const auto id = records.first().id;
+        ok(Circulation::reserveBook(shared, waiting, targetBook));
+        ok(Circulation::requestReturn(shared, winner, id));
+        const QString reviewerName = QStringLiteral("return-reviewer");
+        auto reviewer = QSqlDatabase::cloneDatabase(sourceConnection, reviewerName);
+        const auto dropReviewer = qScopeGuard([&] {
+            reviewer.close();
+            reviewer = {};
+            QSqlDatabase::removeDatabase(reviewerName);
+        });
+        ok(openRaceConnection(reviewer));
+        ok(Circulation::listLoans(reviewer, *owner.session, records));
+        const auto request = records.first().returnRequest;
+        QCOMPARE(request.state, Circulation::ReturnState::Pending);
+        ok(Circulation::reviewReturn(reviewer, *owner.session, request.id, Circulation::ReturnDecision::Approve));
+        ok(Circulation::listLoans(shared, winner, records));
+        QCOMPARE(records.first().returnRequest.state, Circulation::ReturnState::Approved);
+        QVERIFY(records.first().returnedAt.isValid());
+        QVector<Circulation::ReservationRecord> held;
+        ok(Circulation::listReservations(shared, waiting, held));
+        QCOMPARE(held.size(), 1);
+        QCOMPARE(held.first().status, QStringLiteral("ready"));
+        QVERIFY(!Circulation::reviewReturn(reviewer, *owner.session, request.id,
+                                           Circulation::ReturnDecision::Approve).isEmpty());
+        qInfo() << "Return-review and reservation promotion passed on" << shared.driverName();
     }
 
     void rollbackAndStockEdit() {

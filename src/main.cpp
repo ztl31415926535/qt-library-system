@@ -656,11 +656,6 @@ private:
                 {
                     tabs->setCurrentIndex(0);
                     navigate(QStringLiteral("loans"));
-                },
-                [navigate, catalog](const QString &category)
-                {
-                    navigate(QStringLiteral("catalog"));
-                    filterCatalogCategory(catalog, category);
                 }));
             addPage(QStringLiteral("catalog"), QStringLiteral("馆藏中心"), catalog);
             addPage(QStringLiteral("loans"), QStringLiteral("借阅管理"), recordPage(QStringLiteral("借阅管理"), tabs));

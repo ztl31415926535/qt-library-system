@@ -1,5 +1,7 @@
 #include "bookshelf.h"
 
+#include "../loans/changes.h"
+
 #include "book_card.h"
 #include "favorites.h"
 
@@ -92,6 +94,13 @@ public:
                 {
                     refresh();
                 });
+        Circulation::onCirculationChanged(database, this, [this]
+        {
+            if (isVisible())
+            {
+                refresh();
+            }
+        });
         if (openDiscovery)
         {
             connect(explore, &QPushButton::clicked, this, std::move(openDiscovery));
