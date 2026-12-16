@@ -5,7 +5,6 @@
 #include "loans/page.h"
 #include "reader/bookshelf.h"
 #include "services/reader_events.h"
-#include "services/return_review.h"
 
 #include <QLabel>
 #include <QMessageBox>
@@ -20,48 +19,8 @@
 #include <QUuid>
 #include <QtTest>
 
-namespace
-{
-QString loadFixture(QSqlDatabase db, const Accounts::Session &session, ReaderReturns::Reviews &reviews)
-{
-    QSqlQuery query(db);
-    query.prepare(QStringLiteral("SELECT f.loan, f.state, f.reason FROM fixture f JOIN loans l ON f.loan = l.id "
-                                 "WHERE l.reader_id = ?"));
-    query.addBindValue(*session.readerId);
-    if (!query.exec())
-    {
-        return QStringLiteral("无法读取审核测试数据");
-    }
-    while (query.next())
-    {
-        ReaderReturns::Review row;
-        row.state = static_cast<ReaderReturns::State>(query.value(1).toInt());
-        row.reason = query.value(2).toString();
-        reviews.insert(query.value(0).toLongLong(), row);
-    }
-    return {};
-}
-
-QString submitFixture(QSqlDatabase db, const Accounts::Session &, qint64 loanId)
-{
-    QSqlQuery query(db);
-    query.prepare(QStringLiteral("INSERT OR REPLACE INTO fixture VALUES (?, ?, '')"));
-    query.addBindValue(loanId);
-    query.addBindValue(int(ReaderReturns::State::Pending));
-    return query.exec() ? QString() : QStringLiteral("提交失败");
-}
-}
-
-namespace ReaderReturns
-{
-Gateway gateway()
-{
-    return
-    {
-        loadFixture, submitFixture
-    };
-}
-}
+using Circulation::ReturnDecision;
+using Circulation::ReturnState;
 
 class ReturnReviewTests : public QObject
 {
@@ -70,6 +29,7 @@ class ReturnReviewTests : public QObject
     QTemporaryDir directory;
     QSqlDatabase db;
     QSqlDatabase peer;
+    Accounts::Session admin;
     Accounts::Session reader;
     Accounts::Session other;
 
@@ -78,6 +38,7 @@ class ReturnReviewTests : public QObject
         QVector<Circulation::ReservationRecord> queue;
         QCOMPARE(Circulation::listReservations(peer, other, queue), QString());
         QCOMPARE(queue.size(), 1);
+        QCOMPARE(queue.first().bookId, bookId);
         QCOMPARE(queue.first().status, QStringLiteral("waiting"));
         QCOMPARE(queue.first().queuePosition, 1);
         QSqlQuery stock(peer);
@@ -87,14 +48,21 @@ class ReturnReviewTests : public QObject
         QCOMPARE(stock.value(0).toInt(), 0);
     }
 
-    void answer(QMessageBox::StandardButton button)
+    void answer(QMessageBox::StandardButton button, bool returning = true)
     {
-        QTimer::singleShot(0, [button]
+        QTimer::singleShot(0, this, [button, returning]
         {
             auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
             QVERIFY(dialog);
-            const bool explains = dialog->text().contains(QStringLiteral("审核通过后才完成归还"));
-            dialog->button(button)->click();
+            const bool explains = dialog->text().contains(returning ? QStringLiteral("审核通过后")
+                                                                    : QStringLiteral("14 天"));
+            auto *action = dialog->button(button);
+            if (!action)
+            {
+                dialog->reject();
+                QFAIL("Missing confirmation button");
+            }
+            action->click();
             QVERIFY(explains);
         });
     }
@@ -104,12 +72,15 @@ private slots:
     {
         QVERIFY(directory.isValid());
         db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("reviewReader"));
-        db.setDatabaseName(directory.filePath(QStringLiteral("fixture.db")));
+        db.setDatabaseName(directory.filePath(QStringLiteral("reviews.db")));
         QVERIFY(db.open());
         QCOMPARE(initializeLocalSchema(db), QString());
-        QVERIFY(QSqlQuery(db).exec(QStringLiteral("CREATE TABLE fixture (loan INTEGER PRIMARY KEY, state INTEGER, reason TEXT)")));
         peer = QSqlDatabase::cloneDatabase(db, QStringLiteral("reviewPeer"));
         QVERIFY(peer.open());
+        const auto seededAdmin = QStringLiteral("admin");
+        const auto administrator = Accounts::login(peer, seededAdmin, seededAdmin);
+        QVERIFY(administrator.session);
+        admin = *administrator.session;
         for (auto *account : {&reader, &other})
         {
             Accounts::NewReader data;
@@ -125,7 +96,7 @@ private slots:
         }
     }
 
-    void adapterWithPersistedSnapshots()
+    void readerAndAdminReviewAcrossConnections()
     {
         qint64 book = 0;
         QCOMPARE(Catalog::Service(true, db).save(nullptr, QStringLiteral("申请状态测试"), QStringLiteral("测试作者"),
@@ -135,95 +106,133 @@ private slots:
         QCOMPARE(Circulation::listLoans(db, reader, records), QString());
         QVERIFY(!records.isEmpty());
         const auto id = records.first().id;
-        QVERIFY(!ReaderReturns::requestReturn(db, other, id).isEmpty());
+        QVERIFY(!Circulation::requestReturn(db, other, id).isEmpty());
         auto forged = other;
         forged.readerId = reader.readerId;
-        QVERIFY(!ReaderReturns::requestReturn(db, forged, id).isEmpty());
+        QVERIFY(!Circulation::requestReturn(db, forged, id).isEmpty());
 
         QScopedPointer<QWidget> page(createLoansPage(db, reader));
         page->resize(1100, 600);
         page->show();
         auto *table = page->findChild<QTableView *>("loanTable");
-        auto *request = page->findChild<QPushButton *>("returnLoan");
+        auto *request = page->findChild<QPushButton *>("requestReturn");
         auto *renew = page->findChild<QPushButton *>("renewLoan");
         auto *refresh = page->findChild<QPushButton *>("circulationRefresh");
-        auto *notice = page->findChild<QLabel *>("readerReviewNote");
+        auto *notice = page->findChild<QLabel *>("returnReviewDetails");
         auto *feedback = page->findChild<QLabel *>("loanStatus");
         QVERIFY(table && request && renew && refresh && notice && feedback);
         table->selectRow(0);
         QVERIFY(renew->isEnabled() && request->isEnabled());
         answer(QMessageBox::Cancel);
         request->click();
-        ReaderReturns::Reviews reviews;
-        QCOMPARE(ReaderReturns::read(peer, reader, reviews), QString());
-        QVERIFY(reviews.isEmpty());
+        QCOMPARE(Circulation::listLoans(peer, reader, records), QString());
+        QCOMPARE(records.size(), 1);
+        QCOMPARE(records.first().returnRequest.state, ReturnState::None);
+        const auto due = records.first().dueDate;
         QCOMPARE(Circulation::reserveBook(peer, other, book), QString());
         answer(QMessageBox::Yes);
         request->click();
+        QCOMPARE(table->model()->index(0, 9).data().toString(), QStringLiteral("待审核"));
         QCOMPARE(request->text(), QStringLiteral("审核中"));
         QVERIFY(!renew->isEnabled() && !request->isEnabled());
         QVERIFY(feedback->text().contains(QStringLiteral("等待管理员审核")));
         QVERIFY(!feedback->text().contains(QStringLiteral("已归还")));
-        QVERIFY(!ReaderReturns::requestReturn(peer, reader, id).isEmpty());
-        QVERIFY(Circulation::renewLoan(peer, reader, id).contains(QStringLiteral("审核中")));
-        QCOMPARE(ReaderReturns::read(peer, other, reviews), QString());
-        QVERIFY(reviews.isEmpty());
+        QVERIFY(!Circulation::requestReturn(peer, reader, id).isEmpty());
+        QVERIFY(Circulation::renewLoan(peer, reader, id).contains(QStringLiteral("待审核")));
+        QCOMPARE(Circulation::listLoans(peer, other, records), QString());
+        QVERIFY(records.isEmpty());
         checkWaiting(book);
         QVector<ReaderEvents::Event> reminders;
         QCOMPARE(ReaderEvents::queryReminders(peer, reader, reminders), QString());
         QCOMPARE(reminders.size(), 1);
-        QCOMPARE(reminders.first().review.state, ReaderReturns::State::Pending);
+        const auto pending = reminders.first().review;
+        QCOMPARE(reminders.first().kind, ReaderEvents::Kind::Review);
+        QCOMPARE(pending.state, ReturnState::Pending);
+        QVERIFY(pending.id > 0);
+        QCOMPARE(reminders.first().recordId, id);
+        QCOMPARE(reminders.first().date, due);
+        QVERIFY(!Circulation::reviewReturn(peer, reader, pending.id, ReturnDecision::Approve).isEmpty());
 
-        QSqlQuery status(peer);
-        QVERIFY(status.prepare(QStringLiteral("UPDATE fixture SET state = ?, reason = ? WHERE loan = ?")));
-        status.addBindValue(int(ReaderReturns::State::Rejected));
-        status.addBindValue(QStringLiteral("请到柜台交书"));
-        status.addBindValue(id);
-        QVERIFY(status.exec());
+        const auto reason = QStringLiteral("请到柜台交书");
+        QCOMPARE(Circulation::reviewReturn(peer, admin, pending.id, ReturnDecision::Reject, reason), QString());
         refresh->click();
-        QVERIFY(notice->text().contains(QStringLiteral("请到柜台交书")));
+        QVERIFY(notice->text().contains(reason));
         QCOMPARE(request->text(), QStringLiteral("重新申请"));
         QVERIFY(request->isEnabled());
+        QVERIFY(!renew->isEnabled());
         QCOMPARE(ReaderEvents::queryReminders(db, reader, reminders), QString());
         QCOMPARE(reminders.size(), 1);
-        QCOMPARE(reminders.first().review.state, ReaderReturns::State::Rejected);
-        QCOMPARE(reminders.first().review.reason, QStringLiteral("请到柜台交书"));
+        QCOMPARE(reminders.first().review.state, ReturnState::Rejected);
+        QCOMPARE(reminders.first().review.reason, reason);
+        QCOMPARE(ReaderEvents::queryCalendar(db, reader, due, due, reminders), QString());
+        QCOMPARE(reminders.size(), 1);
+        QCOMPARE(reminders.first().review.state, ReturnState::Rejected);
         checkWaiting(book);
+
         QScopedPointer<QWidget> shelf(ReaderUi::createBookshelfPage(db, reader, {}, {}));
         shelf->show();
-        auto *again = shelf->findChild<QPushButton *>(QStringLiteral("shelfReturn_%1").arg(id));
+        const auto requestName = QStringLiteral("shelfReturn_%1").arg(id);
+        auto *again = shelf->findChild<QPushButton *>(requestName);
         QVERIFY(again && again->isEnabled());
         answer(QMessageBox::Yes);
         again->click();
-        QTRY_COMPARE(request->text(), QStringLiteral("审核中"));
+        QTRY_COMPARE(table->model()->index(0, 9).data().toString(), QStringLiteral("待审核"));
+        QVERIFY(!request->isEnabled() && !renew->isEnabled());
         checkWaiting(book);
         QCOMPARE(Circulation::listLoans(peer, reader, records), QString());
+        QCOMPARE(records.size(), 1);
         QVERIFY(!records.first().returnedAt.isValid());
+        const auto second = records.first().returnRequest;
+        QCOMPARE(second.state, ReturnState::Pending);
+        QVERIFY(second.id > pending.id);
+        QVERIFY(second.reason.isEmpty());
+        QCOMPARE(ReaderEvents::queryReminders(db, reader, reminders), QString());
+        QCOMPARE(reminders.size(), 1);
+        QCOMPARE(reminders.first().review.id, second.id);
+        QVERIFY(!Circulation::reviewReturn(peer, admin, pending.id, ReturnDecision::Approve).isEmpty());
 
-        QVERIFY(status.prepare(QStringLiteral("UPDATE fixture SET state = ? WHERE loan = ?")));
-        status.addBindValue(int(ReaderReturns::State::Approved));
-        status.addBindValue(id);
-        QVERIFY(status.exec());
-        refresh->click();
-        QCOMPARE(feedback->property("tone").toString(), QStringLiteral("error"));
-        QVERIFY(!request->isEnabled() && !renew->isEnabled());
-        QVERIFY(!ReaderEvents::queryReminders(db, reader, reminders).isEmpty());
+        QSqlQuery fault(peer);
+        QVERIFY(fault.exec(QStringLiteral(
+            "CREATE TEMP TRIGGER failAllocation BEFORE UPDATE OF status ON reservations "
+            "WHEN NEW.status = 'ready' BEGIN SELECT RAISE(ABORT, 'allocation failed'); END")));
+        QVERIFY(!Circulation::reviewReturn(peer, admin, second.id, ReturnDecision::Approve).isEmpty());
+        QVERIFY(fault.exec(QStringLiteral("DROP TRIGGER failAllocation")));
+        QCOMPARE(Circulation::listLoans(db, reader, records), QString());
+        QCOMPARE(records.size(), 1);
+        QCOMPARE(records.first().returnRequest.state, ReturnState::Pending);
+        QVERIFY(!records.first().returnedAt.isValid());
         checkWaiting(book);
-        QCOMPARE(Circulation::returnLoan(peer, reader, id), QString());
         refresh->click();
-        QCOMPARE(table->model()->index(0, 8).data().toString(), QStringLiteral("已通过"));
+        QCOMPARE(table->model()->index(0, 9).data().toString(), QStringLiteral("待审核"));
+        QVERIFY(!request->isEnabled() && !renew->isEnabled());
+
+        QCOMPARE(Circulation::reviewReturn(peer, admin, second.id, ReturnDecision::Approve), QString());
+        refresh->click();
+        QCOMPARE(table->model()->index(0, 8).data().toString(), QStringLiteral("已归还"));
+        QCOMPARE(table->model()->index(0, 9).data().toString(), QStringLiteral("已通过"));
         table->selectRow(0);
         QVERIFY(!request->isEnabled() && !renew->isEnabled());
         QVERIFY(!Circulation::renewLoan(db, reader, id).isEmpty());
         QCOMPARE(ReaderEvents::queryReminders(db, reader, reminders), QString());
         QVERIFY(reminders.isEmpty());
+        QCOMPARE(ReaderEvents::queryCalendar(db, reader, due, due, reminders), QString());
+        QVERIFY(reminders.isEmpty());
         QVector<Circulation::ReservationRecord> queue;
         QCOMPARE(Circulation::listReservations(db, other, queue), QString());
+        QCOMPARE(queue.size(), 1);
         QCOMPARE(queue.first().status, QStringLiteral("ready"));
+        QCOMPARE(queue.first().queuePosition, 0);
+        QCOMPARE(ReaderEvents::queryReminders(db, other, reminders), QString());
+        QCOMPARE(reminders.size(), 1);
+        QCOMPARE(reminders.first().kind, ReaderEvents::Kind::Pickup);
+        QCOMPARE(reminders.first().recordId, queue.first().id);
         auto *retry = shelf->findChild<QPushButton *>("refreshBookshelf");
         QVERIFY(retry);
         retry->click();
-        QVERIFY(!shelf->findChild<QLabel *>("shelfLoanStatus")->parentWidget()->isVisible());
+        for (auto *button : shelf->findChildren<QPushButton *>(requestName))
+        {
+            QVERIFY(!button->isVisible());
+        }
     }
 
     void renewalAndMidnightAcrossConnections()
@@ -240,6 +249,8 @@ private slots:
         QVERIFY(query.exec());
         QVector<Circulation::LoanRecord> records;
         QCOMPARE(Circulation::listLoans(peer, reader, records), QString());
+        QVERIFY(!records.isEmpty());
+        QCOMPARE(records.first().title, QStringLiteral("日期测试"));
         const auto id = records.first().id;
         QVector<ReaderEvents::Event> events;
         const auto midnight = today.addDays(1).startOfDay(QTimeZone(8 * 3600)).toUTC();
@@ -248,8 +259,23 @@ private slots:
         QCOMPARE(events.first().kind, ReaderEvents::Kind::Due);
         QCOMPARE(events.first().date, today);
         QCOMPARE(ReaderEvents::queryRemindersAt(peer, reader, midnight, events), QString());
+        QCOMPARE(events.size(), 1);
         QCOMPARE(events.first().kind, ReaderEvents::Kind::Overdue);
-        QCOMPARE(Circulation::renewLoan(db, reader, id), QString());
+        QScopedPointer<QWidget> page(createLoansPage(db, reader));
+        page->show();
+        auto *table = page->findChild<QTableView *>("loanTable");
+        auto *renew = page->findChild<QPushButton *>("renewLoan");
+        auto *feedback = page->findChild<QLabel *>("loanStatus");
+        QVERIFY(table && renew && feedback);
+        QCOMPARE(table->model()->index(0, 0).data(Qt::UserRole).toLongLong(), id);
+        table->selectRow(0);
+        QVERIFY(renew->isEnabled());
+        answer(QMessageBox::Yes, false);
+        renew->click();
+        QCOMPARE(feedback->property("tone").toString(), QStringLiteral("success"));
+        QCOMPARE(table->model()->index(0, 5).data().toString(), today.addDays(14).toString(Qt::ISODate));
+        QCOMPARE(table->model()->index(0, 7).data().toInt(), 1);
+        QVERIFY(!renew->isEnabled());
         peer.close();
         QVERIFY(peer.open());
         QVERIFY(!Circulation::renewLoan(peer, reader, id).isEmpty());
@@ -317,21 +343,28 @@ private slots:
         QScopedPointer<QWidget> page(createLoansPage(db, reader));
         page->show();
         auto *table = page->findChild<QTableView *>("loanTable");
-        auto *request = page->findChild<QPushButton *>("returnLoan");
+        auto *request = page->findChild<QPushButton *>("requestReturn");
         auto *feedback = page->findChild<QLabel *>("loanStatus");
         QVERIFY(table && request && feedback);
-        table->selectRow(0);
-        QVERIFY(QSqlQuery(db).exec(QStringLiteral("CREATE TRIGGER skipFixture BEFORE INSERT ON fixture BEGIN SELECT RAISE(IGNORE); END")));
+        const auto matches = table->model()->match(table->model()->index(0, 1), Qt::DisplayRole,
+                                                   QStringLiteral("中断测试"), 1, Qt::MatchExactly);
+        QCOMPARE(matches.size(), 1);
+        table->selectRow(matches.first().row());
+        QVERIFY(request->isEnabled());
+        QVERIFY(QSqlQuery(db).exec(QStringLiteral(
+            "CREATE TEMP TRIGGER skipRequest BEFORE INSERT ON return_requests BEGIN SELECT RAISE(IGNORE); END")));
         answer(QMessageBox::Yes);
         request->click();
         QCOMPARE(feedback->property("tone").toString(), QStringLiteral("error"));
         QVERIFY(!feedback->text().contains(QStringLiteral("已提交")));
-        QVERIFY(QSqlQuery(db).exec(QStringLiteral("DROP TRIGGER skipFixture")));
+        QVERIFY(QSqlQuery(db).exec(QStringLiteral("DROP TRIGGER skipRequest")));
+        QVERIFY(request->isEnabled());
         QVERIFY(QSqlQuery(db).exec(QStringLiteral("PRAGMA query_only = ON")));
         answer(QMessageBox::Yes);
         request->click();
         QCOMPARE(feedback->property("tone").toString(), QStringLiteral("error"));
         QVERIFY(QSqlQuery(db).exec(QStringLiteral("PRAGMA query_only = OFF")));
+        QVERIFY(request->isEnabled());
         db.close();
         answer(QMessageBox::Yes);
         request->click();

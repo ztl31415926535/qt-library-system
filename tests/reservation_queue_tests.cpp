@@ -93,7 +93,7 @@ private slots:
         checkQueue(first, QStringLiteral("waiting"), 1);
     }
 
-    void queueOrderAndLegacyReturnAllocation()
+    void queueOrderAndApprovalAllocation()
     {
         QSqlQuery time(owner);
         QVERIFY(time.exec(QStringLiteral("UPDATE reservations SET requested_at = '2000-01-01T00:00:00.000'")));
@@ -114,7 +114,21 @@ private slots:
         QVector<Circulation::LoanRecord> loans;
         QCOMPARE(Circulation::listLoans(owner, borrower, loans), QString());
         QCOMPARE(loans.size(), 1);
-        QCOMPARE(Circulation::returnLoan(owner, borrower, loans.first().id), QString());
+        const auto loanId = loans.first().id;
+        const auto seededAdmin = QStringLiteral("admin");
+        const auto admin = Accounts::login(peer, seededAdmin, seededAdmin);
+        QVERIFY(admin.session);
+        QCOMPARE(Circulation::requestReturn(owner, borrower, loanId), QString());
+        QCOMPARE(Circulation::listLoans(peer, borrower, loans), QString());
+        QCOMPARE(loans.size(), 1);
+        const auto request = loans.first().returnRequest;
+        QCOMPARE(request.state, Circulation::ReturnState::Pending);
+        QVERIFY(request.id > 0);
+        checkStock(1, 0);
+        checkQueue(first, QStringLiteral("waiting"), 2);
+        checkQueue(second, QStringLiteral("waiting"), 1);
+        QCOMPARE(Circulation::reviewReturn(peer, *admin.session, request.id, Circulation::ReturnDecision::Approve), QString());
+        QVERIFY(!Circulation::reviewReturn(owner, *admin.session, request.id, Circulation::ReturnDecision::Approve).isEmpty());
         checkStock(0, 1);
         checkQueue(second, QStringLiteral("ready"), 0);
         checkQueue(first, QStringLiteral("waiting"), 1);

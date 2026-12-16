@@ -5,6 +5,16 @@
 class QSqlDatabase;
 namespace Accounts { struct Session; }
 namespace Circulation {
+enum class ReturnState { None, Pending, Approved, Rejected };
+enum class ReturnDecision { Approve, Reject };
+
+struct ReturnRequest
+{
+    qint64 id = 0;
+    ReturnState state = ReturnState::None;
+    QString reason;
+};
+
 struct LoanRecord
 {
     qint64 id;
@@ -15,6 +25,7 @@ struct LoanRecord
     QDate dueDate;
     QDateTime returnedAt;
     int renewCount;
+    ReturnRequest returnRequest;
 };
 
 struct ReservationRecord

@@ -14,8 +14,7 @@ QString queryEvents(QSqlDatabase database, const Accounts::Session &session, con
 {
     using namespace Circulation::Detail;
     events.clear();
-    ReaderReturns::Reviews reviews;
-    if (const auto error = ReaderReturns::read(database, session, reviews); !error.isEmpty())
+    if (const auto error = validateReader(database, session); !error.isEmpty())
     {
         return error;
     }
@@ -26,8 +25,10 @@ QString queryEvents(QSqlDatabase database, const Accounts::Session &session, con
         const auto utc = value.toUTC();
         return sqlite ? utc.toString(Qt::ISODateWithMs) : utc.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
     };
-    QString dueSql = QStringLiteral("SELECT 0, l.id, l.book_id, b.title, l.due_at, NULL, 0 "
+    QString dueSql = QStringLiteral("SELECT 0, l.id, l.book_id, b.title, l.due_at, NULL, 0, a.id, a.status, a.reason "
                                     "FROM loans l JOIN books b ON b.id = l.book_id "
+                                    "LEFT JOIN return_requests a ON a.id = "
+                                    "(SELECT MAX(rq.id) FROM return_requests rq WHERE rq.loan_id = l.id) "
                                     "WHERE l.reader_id = ? AND l.returned_at IS NULL");
     QVariantList bindings
     {
@@ -42,7 +43,7 @@ QString queryEvents(QSqlDatabase database, const Accounts::Session &session, con
 
     const QString expires = sqlite ? QStringLiteral("julianday(r.expires_at)") : QStringLiteral("r.expires_at");
     const QString value = sqlite ? QStringLiteral("julianday(?)") : QStringLiteral("?");
-    QString timedSql = QStringLiteral("SELECT 1, r.id, r.book_id, b.title, NULL, r.expires_at, 0 "
+    QString timedSql = QStringLiteral("SELECT 1, r.id, r.book_id, b.title, NULL, r.expires_at, 0, NULL, NULL, NULL "
                                        "FROM reservations r JOIN books b ON b.id = r.book_id "
                                        "WHERE r.reader_id = ? AND r.status = 'ready' AND %1 > %2").arg(expires, value);
     bindings.append(readerId);
@@ -57,7 +58,7 @@ QString queryEvents(QSqlDatabase database, const Accounts::Session &session, con
         bindings.append(end);
 
         const QString borrowed = sqlite ? QStringLiteral("julianday(l.borrowed_at)") : QStringLiteral("l.borrowed_at");
-        timedSql += QStringLiteral(" UNION ALL SELECT 2, l.id, l.book_id, b.title, NULL, l.borrowed_at, l.returned_at IS NOT NULL "
+        timedSql += QStringLiteral(" UNION ALL SELECT 2, l.id, l.book_id, b.title, NULL, l.borrowed_at, l.returned_at IS NOT NULL, NULL, NULL, NULL "
                                     "FROM loans l JOIN books b ON b.id = l.book_id "
                                     "WHERE l.reader_id = ? AND %1 >= %2 AND %1 < %2").arg(borrowed, value);
         bindings.append(readerId);
@@ -90,14 +91,18 @@ QString queryEvents(QSqlDatabase database, const Accounts::Session &session, con
         else
         {
             event.date = query.value(4).toDate();
-            event.review = reviews.value(event.recordId);
-            if (event.review.state == ReaderReturns::State::Approved)
+            if (!query.value(7).isNull())
             {
-                events.clear();
-                return QStringLiteral("借阅与审核状态不一致，请刷新记录。");
-            }
-            if (event.review.state != ReaderReturns::State::None)
-            {
+                const auto status = query.value(8).toString();
+                if (status != QStringLiteral("pending") && status != QStringLiteral("rejected"))
+                {
+                    events.clear();
+                    return QStringLiteral("借阅与审核状态不一致，请刷新记录。");
+                }
+                event.review.id = query.value(7).toLongLong();
+                event.review.state = status == QStringLiteral("pending")
+                    ? Circulation::ReturnState::Pending : Circulation::ReturnState::Rejected;
+                event.review.reason = query.value(9).toString();
                 event.kind = Kind::Review;
             }
             else if (event.date > through)

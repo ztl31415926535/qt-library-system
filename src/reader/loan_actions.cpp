@@ -1,9 +1,10 @@
 #include "loan_actions.h"
-#include "../services/service.h"
+#include "../loans/circulation.h"
 #include "../shared/circulation_support.h"
 
 #include <QAbstractButton>
 #include <QMessageBox>
+#include <utility>
 
 namespace ReaderLoans
 {
@@ -12,15 +13,14 @@ QString Actions::load(QSqlDatabase database, const Accounts::Session &session,
 {
     using namespace Circulation::Detail;
     restricted.clear();
-    reviews.clear();
-    if (const auto error = ReaderReturns::read(database, session, reviews); !error.isEmpty())
+    if (!session.readerId || session.role != Accounts::Role::Reader)
     {
-        return error;
+        return readerOnly;
     }
     for (const auto &loan : records)
     {
-        const auto state = reviews.value(loan.id).state;
-        if (state != ReaderReturns::State::None && (state == ReaderReturns::State::Approved) != loan.returnedAt.isValid())
+        const auto state = loan.returnRequest.state;
+        if (state != Circulation::ReturnState::None && (state == Circulation::ReturnState::Approved) != loan.returnedAt.isValid())
         {
             return QStringLiteral("借阅与审核状态不一致，请刷新记录。");
         }
@@ -42,26 +42,38 @@ QString Actions::load(QSqlDatabase database, const Accounts::Session &session,
     return query.lastError().isValid() ? databaseError : QString();
 }
 
-bool Actions::canRequest(const Circulation::LoanRecord &loan) const
+bool canRequest(const Circulation::LoanRecord &loan)
 {
-    return ReaderReturns::available() && !loan.returnedAt.isValid()
-        && reviews.value(loan.id).state != ReaderReturns::State::Pending;
+    return !loan.returnedAt.isValid() && (loan.returnRequest.state == Circulation::ReturnState::None
+        || loan.returnRequest.state == Circulation::ReturnState::Rejected);
 }
 
 bool Actions::canRenew(const Circulation::LoanRecord &loan) const
 {
-    return !loan.returnedAt.isValid() && loan.renewCount == 0 && loan.dueDate >= Circulation::businessDate()
-        && reviews.value(loan.id).state != ReaderReturns::State::Pending && !restricted.contains(loan.id);
+    return canRequest(loan) && loan.renewCount == 0 && loan.dueDate >= Circulation::businessDate()
+        && !restricted.contains(loan.id);
 }
 
-QString Actions::requestLabel(qint64 loanId) const
+QString requestLabel(Circulation::ReturnState state)
 {
-    const auto state = reviews.value(loanId).state;
-    if (state == ReaderReturns::State::Pending)
+    if (state == Circulation::ReturnState::Pending)
     {
         return QStringLiteral("审核中");
     }
-    return state == ReaderReturns::State::Rejected ? QStringLiteral("重新申请") : QStringLiteral("申请还书");
+    return state == Circulation::ReturnState::Rejected ? QStringLiteral("重新申请") : QStringLiteral("申请还书");
+}
+
+QString describe(const Circulation::ReturnRequest &review)
+{
+    if (review.state == Circulation::ReturnState::Pending)
+    {
+        return QStringLiteral("还书审核中，借阅仍有效");
+    }
+    if (review.state == Circulation::ReturnState::Rejected)
+    {
+        return QStringLiteral("已驳回 · %1").arg(review.reason);
+    }
+    return {};
 }
 
 bool confirm(QWidget *parent, const QString &title, bool returning)
@@ -79,10 +91,35 @@ bool confirm(QWidget *parent, const QString &title, bool returning)
     return dialog.exec() == QMessageBox::Yes;
 }
 
-QString perform(QSqlDatabase database, const Accounts::Session &session, qint64 id, bool returning)
+QString perform(QSqlDatabase database, const Accounts::Session &session,
+                const Circulation::LoanRecord &before, bool returning)
 {
-    return returning ? ReaderReturns::requestReturn(database, session, id)
-                     : Circulation::renewLoan(database, session, id);
+    const auto error = returning ? Circulation::requestReturn(database, session, before.id)
+                                 : Circulation::renewLoan(database, session, before.id);
+    if (!error.isEmpty())
+    {
+        return error;
+    }
+    QVector<Circulation::LoanRecord> records;
+    if (Circulation::listLoans(database, session, records).isEmpty())
+    {
+        for (const auto &loan : std::as_const(records))
+        {
+            if (loan.id != before.id)
+            {
+                continue;
+            }
+            const bool confirmed = returning
+                ? loan.returnRequest.state == Circulation::ReturnState::Pending
+                    && loan.returnRequest.id > before.returnRequest.id && !loan.returnedAt.isValid()
+                : loan.renewCount == 1 && loan.dueDate == before.dueDate.addDays(14);
+            if (confirmed)
+            {
+                return {};
+            }
+        }
+    }
+    return QStringLiteral("未能确认办理结果，请刷新借阅记录后核对。");
 }
 
 QString resultText(bool returning)

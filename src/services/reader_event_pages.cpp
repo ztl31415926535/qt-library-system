@@ -3,6 +3,7 @@
 #include "../accounts/authentication.h"
 #include "../loans/changes.h"
 #include "../reader/book_card.h"
+#include "../reader/loan_actions.h"
 #include "../shared/circulation_support.h"
 #include "../ui_visuals.h"
 
@@ -131,7 +132,7 @@ void addRow(QVBoxLayout *rows, const Event &event, const OpenRecord &openRecord,
     description->addWidget(when);
     if (event.kind == Kind::Review)
     {
-        auto *review = label(ReaderReturns::describe(event.review), QStringLiteral("returnReviewReminder"));
+        auto *review = label(ReaderLoans::describe(event.review), QStringLiteral("returnReviewReminder"));
         review->setProperty("readerText", "secondary");
         description->addWidget(review);
     }
@@ -655,7 +656,7 @@ private:
         });
         if (!returned.isValid() && review != events.cend())
         {
-            summary += QStringLiteral(" · ") + ReaderReturns::describe(review->review);
+            summary += QStringLiteral(" · ") + ReaderLoans::describe(review->review);
         }
         auto *due = label(summary);
         due->setProperty("readerText", "secondary");

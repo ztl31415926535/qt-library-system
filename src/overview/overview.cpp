@@ -24,7 +24,6 @@
 #include <QScrollArea>
 #include <QSqlDatabase>
 #include <QStandardItemModel>
-#include <QStyledItemDelegate>
 #include <QTableView>
 #include <QTimer>
 #include <QToolTip>
@@ -52,7 +51,6 @@ const QString styles = QStringLiteral(R"(
     QLabel[overviewCaption="true"] { color: #52647B; font-size: 13px; }
     QLabel[overviewValue="true"] { font-size: 32px; font-weight: 600; }
     QLabel#overviewPeriodLoans { background: #EAF1FB; border-radius: 6px; color: #284E87; font-size: 12px; padding: 4px 11px; }
-    QFrame#overviewInsight { background: #EAF1FB; border-radius: 10px; }
     QLabel#overviewError { color: #9C3944; font-size: 13px; }
     QPushButton[overviewAction="true"] {
         min-height: 34px; padding: 1px 18px; border: 1px solid #DFE6EF; border-radius: 8px; background: #FFFFFF; color: #17263B;
@@ -60,12 +58,6 @@ const QString styles = QStringLiteral(R"(
     QPushButton[overviewAction="true"]:hover { background: #EAF1FB; }
     QPushButton[overviewAction="true"]:focus { border: 2px solid #365E9D; padding: 0 17px; }
     QPushButton[overviewAction="true"]:disabled { color: #52647B; background: #F5F7FA; }
-    QTableView#overviewRecentLoans { border: 2px solid transparent; background: #FFFFFF; font-size: 14px; }
-    QTableView#overviewRecentLoans:focus { border-color: #365E9D; }
-    QTableView#overviewRecentLoans QHeaderView::section { background: #F5F7FA; color: #52647B; border: none; padding: 0 12px; font-size: 13px; }
-    QTableView#overviewRecentLoans QHeaderView::section:first { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
-    QTableView#overviewRecentLoans QHeaderView::section:last { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
-    QTableView#overviewRecentLoans::item { border-bottom: 1px solid #E8EDF4; padding: 0 10px; }
 )");
 
 QString number(qint64 value)
@@ -350,17 +342,20 @@ struct Slice
 class Pie final : public QWidget
 {
 public:
-    Pie()
+    explicit Pie(int diameter = 122, const QString &hoverUnit = {})
+        : hoverUnit(hoverUnit)
     {
-        setFixedSize(122, 122);
+        setFixedSize(diameter, diameter);
+        setMouseTracking(!hoverUnit.isEmpty());
     }
 
     void setData(const QVector<Slice> &newSlices, qint64 newTotal, const QString &description)
     {
         slices = newSlices;
         total = newTotal;
+        hoveredSlice = -1;
         setAccessibleDescription(description);
-        setToolTip(description);
+        setToolTip(hoverUnit.isEmpty() ? description : QString());
         update();
     }
 
@@ -369,7 +364,7 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        const QRect circle = rect().adjusted(4, 4, -4, -4);
+        const QRectF circle = pieArea();
         if (total == 0)
         {
             painter.setPen(Qt::NoPen);
@@ -382,22 +377,87 @@ protected:
         painter.setPen(Qt::NoPen);
         int usedAngle = 0;
         qint64 used = 0;
-        for (const auto &slice : slices)
+        for (int index = 0; index < slices.size(); ++index)
         {
+            const auto &slice = slices.at(index);
             used += slice.value;
             const int nextAngle = qRound(360.0 * 16 * used / total);
             if (nextAngle > usedAngle)
             {
                 painter.setBrush(slice.color);
-                painter.drawPie(circle, 90 * 16 - usedAngle, usedAngle - nextAngle);
+                const QRectF bounds = index == hoveredSlice ? circle.adjusted(-7, -7, 7, 7) : circle;
+                painter.drawPie(bounds, 90 * 16 - usedAngle, usedAngle - nextAngle);
             }
             usedAngle = nextAngle;
         }
     }
 
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (hoverUnit.isEmpty())
+        {
+            return;
+        }
+        const auto offset = event->position() - pieArea().center();
+        int index = -1;
+        if (total > 0 && qHypot(offset.x(), offset.y()) <= pieArea().width() / 2)
+        {
+            qreal degrees = qRadiansToDegrees(qAtan2(offset.x(), -offset.y()));
+            if (degrees < 0)
+            {
+                degrees += 360;
+            }
+            qint64 cumulative = 0;
+            for (int i = 0; i < slices.size(); ++i)
+            {
+                cumulative += slices.at(i).value;
+                if (degrees < 360.0 * cumulative / total)
+                {
+                    index = i;
+                    break;
+                }
+            }
+        }
+        if (index == hoveredSlice)
+        {
+            return;
+        }
+        hoveredSlice = index;
+        if (index >= 0)
+        {
+            const auto &slice = slices.at(index);
+            QToolTip::showText(event->globalPosition().toPoint(),
+                QStringLiteral("<qt>%1 · %2 %3</qt>").arg(slice.name.toHtmlEscaped(), number(slice.value), hoverUnit), this);
+        }
+        else
+        {
+            QToolTip::hideText();
+        }
+        update();
+    }
+
+    void leaveEvent(QEvent *event) override
+    {
+        if (hoveredSlice >= 0)
+        {
+            hoveredSlice = -1;
+            QToolTip::hideText();
+            update();
+        }
+        QWidget::leaveEvent(event);
+    }
+
 private:
+    QRectF pieArea() const
+    {
+        const int inset = hoverUnit.isEmpty() ? 4 : 11;
+        return QRectF(rect()).adjusted(inset, inset, -inset, -inset);
+    }
+
     QVector<Slice> slices;
     qint64 total = 0;
+    QString hoverUnit;
+    int hoveredSlice = -1;
 };
 
 class Distribution final : public QWidget
@@ -455,125 +515,6 @@ private:
     QStandardItemModel *legend;
 };
 
-class LoanStatus : public QStyledItemDelegate
-{
-public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-
-    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
-    {
-        auto cell = option;
-        initStyleOption(&cell, index);
-        const QString status = cell.text;
-        cell.text.clear();
-        const auto *widget = option.widget;
-        const auto *style = widget ? widget->style() : QApplication::style();
-        style->drawControl(QStyle::CE_ItemViewItem, &cell, painter, widget);
-        const auto background = index.data(Qt::UserRole + 1).value<QColor>();
-        const auto foreground = index.data(Qt::UserRole + 2).value<QColor>();
-        const int pillWidth = option.fontMetrics.horizontalAdvance(status) + 20;
-        const QRect pill(option.rect.left() + 12, option.rect.center().y() - 12, pillWidth, 24);
-        painter->save();
-        painter->setRenderHint(QPainter::Antialiasing);
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(background);
-        painter->drawRoundedRect(pill, 6, 6);
-        painter->setPen(foreground);
-        painter->drawText(pill, Qt::AlignCenter, status);
-        painter->setPen(lineColor);
-        painter->drawLine(option.rect.bottomLeft(), option.rect.bottomRight());
-        painter->restore();
-    }
-};
-
-class RecentTable : public QTableView
-{
-public:
-    RecentTable()
-    {
-        setObjectName(QStringLiteral("overviewRecentLoans"));
-        setAccessibleName(QStringLiteral("最近借阅"));
-        loans.setHorizontalHeaderLabels({QStringLiteral("书名"), QStringLiteral("读者"),
-                                        QStringLiteral("借出时间（北京）"), QStringLiteral("应还日"), QStringLiteral("状态")});
-        setModel(&loans);
-        setItemDelegateForColumn(4, new LoanStatus(this));
-        setEditTriggers(QAbstractItemView::NoEditTriggers);
-        setSelectionBehavior(QAbstractItemView::SelectRows);
-        setSelectionMode(QAbstractItemView::SingleSelection);
-        setTextElideMode(Qt::ElideRight);
-        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        setShowGrid(false);
-        verticalHeader()->hide();
-        verticalHeader()->setDefaultSectionSize(42);
-        horizontalHeader()->setFixedHeight(42);
-        horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-        horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-        horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        horizontalHeader()->setSectionsClickable(false);
-        horizontalHeader()->setSortIndicator(2, Qt::DescendingOrder);
-        horizontalHeader()->setSortIndicatorShown(true);
-        setFixedHeight(172);
-    }
-
-    void setData(const Snapshot &snapshot)
-    {
-        loans.removeRows(0, loans.rowCount());
-        for (const auto &loan : snapshot.recent)
-        {
-            const bool overdue = !loan.returned && loan.dueDate < snapshot.today;
-            const bool approaching = !loan.returned && !overdue && loan.dueDate <= snapshot.today.addDays(3);
-            QString status = QStringLiteral("借阅中");
-            QColor background = paleBlue;
-            QColor foreground(QStringLiteral("#284E87"));
-            if (loan.returned)
-            {
-                status = QStringLiteral("已归还");
-                background = QColor(QStringLiteral("#E8F4EE"));
-                foreground = QColor(QStringLiteral("#23634F"));
-            }
-            else if (overdue)
-            {
-                status = QStringLiteral("已逾期");
-                background = QColor(QStringLiteral("#FCECEF"));
-                foreground = QColor(QStringLiteral("#9C3944"));
-            }
-            else if (approaching)
-            {
-                status = QStringLiteral("临近到期");
-                background = QColor(QStringLiteral("#FFF2DE"));
-                foreground = QColor(QStringLiteral("#805316"));
-            }
-            const QStringList values{loan.title, loan.reader, loan.borrowedAt.toString(QStringLiteral("MM-dd HH:mm")),
-                                     loan.dueDate.toString(Qt::ISODate), status};
-            QList<QStandardItem *> row;
-            for (const auto &value : values)
-            {
-                auto *item = new QStandardItem(value);
-                item->setToolTip(QStringLiteral("<qt>%1</qt>").arg(value.toHtmlEscaped()));
-                row.append(item);
-            }
-            row.last()->setData(background, Qt::UserRole + 1);
-            row.last()->setData(foreground, Qt::UserRole + 2);
-            loans.appendRow(row);
-        }
-    }
-
-protected:
-    void resizeEvent(QResizeEvent *event) override
-    {
-        QTableView::resizeEvent(event);
-        const auto width = viewport()->width();
-        setColumnWidth(1, std::max(68, width * 16 / 100));
-        setColumnWidth(2, std::max(145, width * 21 / 100));
-        setColumnWidth(3, std::max(110, width * 17 / 100));
-        setColumnWidth(4, std::max(108, width * 17 / 100));
-    }
-
-private:
-    QStandardItemModel loans{0, 5, this};
-};
-
 QString writeStatisticsCsv(const QString &path, const Snapshot &snapshot)
 {
     const QStringList headings{QStringLiteral("统计项目"), QStringLiteral("开始日期（北京时间）"),
@@ -624,8 +565,7 @@ QString writeStatisticsCsv(const QString &path, const Snapshot &snapshot)
 class Page : public QScrollArea
 {
 public:
-    Page(QSqlDatabase database, const Accounts::Session &session, std::function<void()> openLoans,
-         std::function<void(const QString &)> openCategory)
+    Page(QSqlDatabase database, const Accounts::Session &session, std::function<void()> openLoans)
         : database(std::move(database)), session(session)
     {
         setObjectName(QStringLiteral("adminOverview"));
@@ -640,14 +580,10 @@ public:
         auto *column = new QVBoxLayout(content);
         column->setContentsMargins(0, 0, 0, 1);
         column->setSpacing(16);
-        column->addWidget(makeHeading());
+        column->addWidget(makeHeading(std::move(openLoans)));
         column->addLayout(makeMetrics());
         column->addWidget(makeDateFilter());
-        middle = new QBoxLayout(QBoxLayout::LeftToRight);
-        middle->setSpacing(16);
-        middle->addWidget(makeTrend(), 65);
-        middle->addWidget(makeInsight(std::move(openCategory)), 35);
-        column->addLayout(middle);
+        column->addWidget(makeTrend());
         column->addWidget(makePopular());
         distributionRow = new QBoxLayout(QBoxLayout::LeftToRight);
         distributionRow->setSpacing(16);
@@ -658,7 +594,6 @@ public:
         distributionRow->addWidget(categoryDistribution, 1);
         distributionRow->addWidget(stockDistribution, 1);
         column->addLayout(distributionRow);
-        column->addWidget(makeRecent(std::move(openLoans)));
         column->addStretch();
         setWidget(content);
         present();
@@ -684,12 +619,11 @@ protected:
                 metricLayout->addWidget(metricCards[i], i / metricColumns, i % metricColumns);
             }
         }
-        middle->setDirection(width() < 920 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
         distributionRow->setDirection(width() < 1100 ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     }
 
 private:
-    QWidget *makeHeading()
+    QWidget *makeHeading(std::function<void()> openLoans)
     {
         auto *header = new QWidget;
         header->setMinimumHeight(76);
@@ -710,6 +644,12 @@ private:
         stack->addWidget(error);
         stack->addStretch();
         layout->addLayout(stack, 1);
+        if (openLoans)
+        {
+            auto *records = button(QStringLiteral("借阅管理"), "overviewOpenRecords");
+            layout->addWidget(records, 0, Qt::AlignVCenter);
+            connect(records, &QPushButton::clicked, this, std::move(openLoans));
+        }
         reload = button(QStringLiteral("刷新概览"), "circulationRefresh");
         reload->setMinimumWidth(144);
         layout->addWidget(reload, 0, Qt::AlignVCenter);
@@ -835,73 +775,26 @@ private:
         auto *layout = new QVBoxLayout(frame);
         layout->setContentsMargins(19, 15, 19, 14);
         layout->addWidget(label(QStringLiteral("热门书明细"), "overviewHeading"));
-        layout->addWidget(label(QStringLiteral("按所选日期范围内的借阅次数排序"), "overviewCaption"));
+        layout->addWidget(label(QStringLiteral("所选日期范围内的热门书借阅次数，悬停查看明细"), "overviewCaption"));
+        auto *row = new QHBoxLayout;
+        row->setSpacing(16);
+        popularPie = new Pie(174, QStringLiteral("次"));
+        popularPie->setObjectName(QStringLiteral("overviewPopularPie"));
+        popularPie->setAccessibleName(QStringLiteral("热门图书借阅次数"));
+        row->addWidget(popularPie, 0, Qt::AlignVCenter);
         auto *table = statisticsTable({QStringLiteral("书名"), QStringLiteral("作者"), QStringLiteral("分类"),
                                        QStringLiteral("借阅次数（次）")}, "overviewPopularBooks", frame);
         table->setFixedHeight(182);
+        // Keep author and category readable when the title column has spare width.
+        auto *header = table->horizontalHeader();
+        header->setSectionResizeMode(1, QHeaderView::Stretch);
+        header->setSectionResizeMode(2, QHeaderView::Interactive);
+        header->resizeSection(2, 112);
         popular = static_cast<QStandardItemModel *>(table->model());
-        layout->addWidget(table);
+        row->addWidget(table, 1);
+        layout->addLayout(row);
         popularNotice = label({}, "overviewMuted");
         layout->addWidget(popularNotice);
-        return frame;
-    }
-
-    QWidget *makeInsight(std::function<void(const QString &)> openCategory)
-    {
-        auto *frame = card();
-        frame->setMinimumHeight(288);
-        auto *layout = new QVBoxLayout(frame);
-        layout->setContentsMargins(19, 15, 19, 22);
-        layout->setSpacing(7);
-        layout->addWidget(label(QStringLiteral("智能运营洞察"), "overviewHeading"));
-        layout->addWidget(label(QStringLiteral("按馆藏分类聚合"), "overviewCaption"));
-        auto *panel = new QFrame;
-        panel->setObjectName(QStringLiteral("overviewInsight"));
-        auto *insight = new QVBoxLayout(panel);
-        insight->setContentsMargins(16, 14, 16, 12);
-        insight->setSpacing(8);
-        insightTitle = label();
-        insightTitle->setWordWrap(true);
-        insightDetail = label({}, "overviewMuted");
-        insightDetail->setWordWrap(true);
-        insight->addWidget(insightTitle);
-        insight->addWidget(insightDetail);
-        insight->addStretch();
-        layout->addWidget(panel, 1);
-        layout->addSpacing(16);
-        categoryButton = button(QStringLiteral("查看分类明细"), "overviewOpenCategory");
-        layout->addWidget(categoryButton, 0, Qt::AlignLeft);
-        connect(categoryButton, &QPushButton::clicked, this, [this, openCategory = std::move(openCategory)]
-        {
-            if (snapshot && openCategory)
-            {
-                openCategory(snapshot->insightCategory);
-            }
-        });
-        return frame;
-    }
-
-    QWidget *makeRecent(std::function<void()> openLoans)
-    {
-        auto *frame = card();
-        auto *layout = new QVBoxLayout(frame);
-        layout->setContentsMargins(19, 15, 19, 14);
-        layout->setSpacing(10);
-        auto *heading = new QHBoxLayout;
-        heading->addWidget(label(QStringLiteral("最近借阅"), "overviewHeading"), 1);
-        auto *records = button(QStringLiteral("查看借阅记录"), "overviewOpenRecords");
-        heading->addWidget(records);
-        layout->addLayout(heading);
-        recent = new RecentTable;
-        layout->addWidget(recent);
-        recentEmpty = label({}, "overviewMuted");
-        recentEmpty->setAlignment(Qt::AlignCenter);
-        recentEmpty->setFixedHeight(172);
-        layout->addWidget(recentEmpty);
-        if (openLoans)
-        {
-            connect(records, &QPushButton::clicked, this, std::move(openLoans));
-        }
         return frame;
     }
 
@@ -988,26 +881,6 @@ private:
         trend->setData(snapshot);
         presentPeriod();
         presentDistribution();
-        const bool hasRecent = snapshot && !snapshot->recent.isEmpty();
-        recent->setData(snapshot.value_or(Snapshot{}));
-        recent->setVisible(hasRecent);
-        recentEmpty->setVisible(!hasRecent);
-        recentEmpty->setText(snapshot ? QStringLiteral("暂无借阅记录") : QStringLiteral("最近借阅暂不可用"));
-
-        if (snapshot && snapshot->recentCategoryLoans >= 3)
-        {
-            insightTitle->setText(snapshot->insightCategory);
-            insightDetail->setText(QStringLiteral("近 7 日借出 %1 册次，前 7 日借出 %2 册次。")
-                                   .arg(number(snapshot->recentCategoryLoans), number(snapshot->previousCategoryLoans)));
-        }
-        else
-        {
-            insightTitle->setText(snapshot ? QStringLiteral("近期借阅数据不足") : QStringLiteral("洞察暂不可用"));
-            insightDetail->setText(snapshot ? QStringLiteral("分类近 7 日借阅达到 3 册次后显示对比。") : QString());
-        }
-        categoryButton->setText(snapshot && snapshot->insightCategory.isEmpty()
-                                ? QStringLiteral("前往馆藏中心") : QStringLiteral("查看分类明细"));
-        categoryButton->setEnabled(snapshot.has_value());
     }
 
     void presentPeriod()
@@ -1017,15 +890,32 @@ private:
         periodCaption->setText(QStringLiteral("%1 至 %2 · 单位：次")
                                    .arg(dateFilter.first.toString(Qt::ISODate), dateFilter.last.toString(Qt::ISODate)));
         popular->removeRows(0, popular->rowCount());
+        QVector<Slice> slices;
+        QStringList descriptions;
+        qint64 total = 0;
         if (snapshot)
         {
             for (const auto &book : snapshot->popular)
             {
-                popular->appendRow({new QStandardItem(book.title), new QStandardItem(book.author),
-                    new QStandardItem(book.category.isEmpty() ? QStringLiteral("未分类") : book.category),
-                    new QStandardItem(number(book.loans))});
+                const auto color = QColor::fromHsl((215 + slices.size() * 137) % 360, 115, 141);
+                slices.append({book.title, book.loans, color});
+                total += book.loans;
+                descriptions.append(QStringLiteral("%1 %2 次").arg(book.title, number(book.loans)));
+                QPixmap marker(12, 12);
+                marker.fill(color);
+                auto *title = new QStandardItem(QIcon(marker), book.title);
+                auto *author = new QStandardItem(book.author);
+                auto *category = new QStandardItem(book.category.isEmpty() ? QStringLiteral("未分类") : book.category);
+                for (auto *item : {title, author, category})
+                {
+                    item->setToolTip(QStringLiteral("<qt>%1</qt>").arg(item->text().toHtmlEscaped()));
+                }
+                auto *count = new QStandardItem(number(book.loans));
+                count->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                popular->appendRow({title, author, category, count});
             }
         }
+        popularPie->setData(slices, total, descriptions.join(QStringLiteral("，")));
         popularNotice->setText(snapshot ? QStringLiteral("所选日期范围内暂无借阅记录。")
                                         : QStringLiteral("暂无可显示的统计结果。"));
         popularNotice->setVisible(popular->rowCount() == 0);
@@ -1061,7 +951,6 @@ private:
     QLabel *exportStatus = nullptr;
     int metricColumns = 3;
     QGridLayout *metricLayout = nullptr;
-    QBoxLayout *middle = nullptr;
     QBoxLayout *distributionRow = nullptr;
     std::array<QFrame *, 6> metricCards{};
     std::array<QLabel *, 6> values{};
@@ -1070,21 +959,17 @@ private:
     Trend *trend = nullptr;
     QLabel *periodTotal = nullptr;
     QLabel *periodCaption = nullptr;
+    Pie *popularPie = nullptr;
     QStandardItemModel *popular = nullptr;
     QLabel *popularNotice = nullptr;
     Distribution *categoryDistribution = nullptr;
     Distribution *stockDistribution = nullptr;
-    QLabel *insightTitle = nullptr;
-    QLabel *insightDetail = nullptr;
-    QPushButton *categoryButton = nullptr;
-    RecentTable *recent = nullptr;
-    QLabel *recentEmpty = nullptr;
 };
 }
 
 QWidget *createPage(QSqlDatabase database, const Accounts::Session &session,
-                    std::function<void()> openLoans, std::function<void(const QString &)> openCategory)
+                    std::function<void()> openLoans)
 {
-    return new Page(std::move(database), session, std::move(openLoans), std::move(openCategory));
+    return new Page(std::move(database), session, std::move(openLoans));
 }
 }

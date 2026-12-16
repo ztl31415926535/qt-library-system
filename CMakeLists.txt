@@ -60,8 +60,6 @@ add_executable(qt-library-system
     src/reader/favorites.cpp
     src/reader/bookshelf.cpp
     src/reader/loan_actions.cpp
-    src/services/return_review.cpp
-    src/services/return_gateway.cpp
     src/reader/reader_model.cpp
     src/reader/assistant.cpp
     src/overview/overview.cpp
@@ -129,13 +127,10 @@ endif()
 if(BUILD_TESTING)
     foreach(suite accounts integration reservation_queue return_review)
         add_executable(${suite}-tests tests/${suite}_tests.cpp src/localdatabase.cpp src/accounts/authentication.cpp src/accounts/readers.cpp src/loans/circulation.cpp src/services/service.cpp src/shared/circulation_support.cpp src/import/book_import.cpp)
-        target_sources(${suite}-tests PRIVATE src/services/return_review.cpp)
         if(suite STREQUAL "return_review")
             target_sources(return_review-tests PRIVATE src/reader/loan_actions.cpp src/reader/book_card.cpp
                 src/reader/bookshelf.cpp src/reader/favorites.cpp src/loans/page.cpp
                 src/services/reader_events.cpp src/shared/csv_export.cpp)
-        else()
-            target_sources(${suite}-tests PRIVATE src/services/return_gateway.cpp)
         endif()
         target_compile_features(${suite}-tests PRIVATE cxx_std_17)
         target_include_directories(${suite}-tests PRIVATE src)

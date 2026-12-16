@@ -1,7 +1,6 @@
 #pragma once
 
 #include "../shared/circulation_types.h"
-#include "return_review.h"
 
 namespace ReaderEvents
 {
@@ -24,7 +23,7 @@ struct Event
     QString title;
     QDate date;
     QDateTime deadlineUtc;
-    ReaderReturns::Review review;
+    Circulation::ReturnRequest review;
     bool returned = false;
 };
 

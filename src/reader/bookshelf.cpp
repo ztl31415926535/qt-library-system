@@ -232,7 +232,7 @@ private:
             {
                 info += QStringLiteral("  ·  已续借");
             }
-            const auto review = ReaderReturns::describe(actions.reviews.value(loan.id));
+            const auto review = ReaderLoans::describe(loan.returnRequest);
             if (!review.isEmpty())
             {
                 info += QStringLiteral("  ·  ") + review;
@@ -245,22 +245,22 @@ private:
             description->addWidget(due);
             line->addLayout(description, 1);
             auto *renew = new Button(QStringLiteral("续借"));
-            auto *request = new Button(actions.requestLabel(loan.id));
+            auto *request = new Button(ReaderLoans::requestLabel(loan.returnRequest.state));
             renew->setObjectName(QStringLiteral("shelfRenew_%1").arg(loan.id));
             request->setObjectName(QStringLiteral("shelfReturn_%1").arg(loan.id));
             renew->setEnabled(actions.canRenew(loan));
-            request->setEnabled(actions.canRequest(loan));
+            request->setEnabled(ReaderLoans::canRequest(loan));
             line->addWidget(renew);
             line->addWidget(request);
             loanRows->addWidget(row);
             row->show();
-            const auto handle = [this, id = loan.id, title = loan.title](bool returning)
+            const auto handle = [this, loan](bool returning)
             {
-                if (!ReaderLoans::confirm(this, title, returning))
+                if (!ReaderLoans::confirm(this, loan.title, returning))
                 {
                     return;
                 }
-                const auto error = ReaderLoans::perform(database, session, id, returning);
+                const auto error = ReaderLoans::perform(database, session, loan, returning);
                 refreshLoans();
                 if (!error.isEmpty())
                 {
@@ -283,8 +283,8 @@ private:
             });
         }
         borrowed->setVisible(loanRows->count() > 0);
-        loanStatus->setVisible(!ReaderReturns::available());
-        LibraUi::setFeedback(loanStatus, ReaderReturns::unavailableMessage());
+        loanStatus->hide();
+        LibraUi::setFeedback(loanStatus, {});
     }
 
     void arrangeCards()

@@ -43,15 +43,6 @@ struct CategoryCount
     qint64 titles;
 };
 
-struct RecentLoan
-{
-    QString title;
-    QString reader;
-    QDateTime borrowedAt;
-    QDate dueDate;
-    bool returned;
-};
-
 struct Snapshot
 {
     QDate today;
@@ -69,10 +60,6 @@ struct Snapshot
     QVector<TrendBucket> trend;
     QVector<PopularBook> popular;
     QVector<CategoryCount> categories;
-    QString insightCategory;
-    qint64 recentCategoryLoans = 0;
-    qint64 previousCategoryLoans = 0;
-    QVector<RecentLoan> recent;
 };
 
 struct SnapshotResult

@@ -1,6 +1,6 @@
 # 四人代码分工与答辩导览
 
-**最新收尾安排：**请先阅读[四人收尾分工与接口约定](team-workplan-and-interfaces.md)。本页保留原有运行、验收或代码导览，收尾任务分配以新文档为准。
+最新安排见[第三次收尾会议与四人分工](meeting-20261215.md)。
 
 本表是当前维护和讲解范围，实际作者及修改记录以 Git 提交为准。组长由小组另行指定，不等同于 1 号。四个模块共同构成一个系统，读者端与管理员端按登录身份展示。
 
@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- |
 | 1 号 | `src/accounts/` | `login_page.cpp`、`reader_pages.cpp` | `authentication.cpp` 登录/会话/密码；`readers.cpp` 登记、资料、注销及 SQL | `tests/accounts_tests.cpp` |
 | 2 号 | `src/catalog/` | `page.cpp` 查书/管理页；`dialogs.cpp` 编辑/分类窗口 | `service.cpp` 输入与库存规则；`repository.cpp` 参数化查询、保存和分类事务 | `tests/catalog_tests.cpp` |
-| 3 号 | `src/loans/` | `page.cpp` 借阅记录、归还、额度、到期提示；`reader_history.cpp` 管理员追溯读者历史 | `circulation.cpp` 的 `borrowBook`、`returnLoan`、`listLoans` | `tests/integration_tests.cpp` 中的借还、库存、权限、上限与回滚场景 |
+| 3 号 | `src/loans/`、`src/overview/` | 借阅记录、还书申请与审核、管理员总览 | `borrowBook`、`requestReturn`、`reviewReturn`、`listLoans` | `integration_tests.cpp` 的事务及库存测试和 `workspace_tests.cpp` 的界面验收 |
 | 4 号 | `src/services/` | `page.cpp` 预约、取书、取消及逾期页面 | `service.cpp` 的 `renewLoan`、`reserveBook`、`cancelReservation`、`listReservations`、`refreshCatalog`、`listOverdueLoans` | `tests/integration_tests.cpp` 中的续借、预约流转、过期和逾期场景 |
 
 ## 每个人答辩时展示的操作链
@@ -29,17 +29,15 @@
 
 应能说明：Qt 信号与槽怎样连接按钮；书名、作者、册数怎样检查；SQL 参数绑定；总册数变化如何保留已占用库存；旧编辑窗口如何避免覆盖最新数据；分类改名失败为何要回滚。
 
-### 3 号：借书、还书和记录
+### 3 号还书审核与统计
 
-演示借一本书 → 库存变化 → 我的借阅 → 归还 → 管理员查询记录。
+先用读者账号借走唯一一册，让另一位读者预约。原读者申请还书后，管理员驳回一次，读者查看原因并重新提交。管理员确认收书后通过，预约者刷新查看待领取。最后打开概览筛选日期，核对趋势、热门书明细和当前未还。
 
-代码顺序：图书页点击借书 → `main.cpp` 注入的 `CatalogActions.borrow` → `borrowBook` → 检查读者/上架/重复借阅/5 册上限 → 同一事务中保存借阅并核对库存。归还按钮由 `loans/page.cpp` 调用 `returnLoan`。
-
-应能说明：借书按钮虽在图书页，借书业务归 3 号；`loans.reader_id` 指向 `readers.id`；重复还书和替别人还书怎样拦截；失败后库存与记录为何不会只改一半。到期提示和定位记录属于该模块的用户体验功能。
+申请按钮由 `loans/page.cpp` 调用 `requestReturn`，服务依据当前会话检查借阅归属。管理员审核走 `reviewReturn`。批准、更新归还时间、核对库存和分配预约使用同一个事务，提交后通知页面刷新。申请或驳回时借阅仍占用库存。锁住同一书目并复查审核状态，可以阻止重复审核。具体接口及测试见[3 号交付记录](member3-return-review.md)。
 
 ### 4 号：续借、预约和逾期
 
-演示甲借唯一一本书 → 乙预约 → 甲归还 → 乙取书；再展示续借条件与逾期查询。
+演示甲借唯一一本书，再由乙预约。甲申请归还并获得管理员通过后，乙取书。随后展示续借条件与逾期查询。
 
 代码顺序：`services/page.cpp` 预约操作或 `loans/page.cpp` 的续借按钮 → `services/service.cpp` 对应接口 → 公共事务与库存工具 → 返回提示、刷新页面。
 
@@ -67,5 +65,3 @@
 2. 不提交本机数据库、密码配置、构建目录和 `.user` 文件。合并前编译并执行 `ctest --test-dir build --output-on-failure`。
 3. 每个人准备一个正常流程和一个异常流程，按“按钮 → 业务函数 → SQL → 界面反馈”讲清楚；不要只背文件名。
 4. 每个人提供本人模块的需求、设计、关键代码解释与测试材料。小组共同汇总报告和真实组会纪要。
-
-本次仅重排代码职责并增加导览，借阅上限、期限、库存与权限规则不变。

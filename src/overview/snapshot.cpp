@@ -175,46 +175,6 @@ bool readLoanActivity(DatabaseQuery &query, Snapshot &snapshot, const QString &d
     return true;
 }
 
-bool readInsight(DatabaseQuery &query, Snapshot &snapshot, const QString &range,
-                 const QString &previousStart, const QString &currentStart, const QString &end)
-{
-    const auto sql = QStringLiteral(
-        "SELECT b.category, SUM(CASE WHEN %1 THEN 1 ELSE 0 END) AS recent_count, "
-        "COUNT(*) FROM loans l JOIN books b ON b.id = l.book_id "
-        "WHERE %2 AND b.category <> '' "
-        "GROUP BY b.category ORDER BY recent_count DESC, b.category LIMIT 1").arg(range, range);
-    if (!execute(query, sql, {currentStart, end, previousStart, end}))
-    {
-        return false;
-    }
-    if (!query.next())
-    {
-        return !query.lastError().isValid();
-    }
-    snapshot.insightCategory = query.value(0).toString();
-    snapshot.recentCategoryLoans = query.value(1).toLongLong();
-    snapshot.previousCategoryLoans = query.value(2).toLongLong() - snapshot.recentCategoryLoans;
-    return true;
-}
-
-bool readRecent(DatabaseQuery &query, Snapshot &snapshot, const QString &orderedTime)
-{
-    const auto sql = QStringLiteral(
-        "SELECT b.title, r.full_name, l.borrowed_at, l.due_at, l.returned_at IS NOT NULL "
-        "FROM loans l JOIN books b ON b.id = l.book_id JOIN readers r ON r.id = l.reader_id "
-        "ORDER BY %1 DESC, l.id DESC LIMIT 3").arg(orderedTime);
-    if (!execute(query, sql))
-    {
-        return false;
-    }
-    while (query.next())
-    {
-        snapshot.recent.append({query.value(0).toString(), query.value(1).toString(),
-                                Circulation::Detail::utcTime(query, 2).toTimeZone(beijing),
-                                query.value(3).toDate(), query.value(4).toBool()});
-    }
-    return !query.lastError().isValid();
-}
 }
 
 SnapshotResult readSnapshot(QSqlDatabase database, const Accounts::Session &session, QDateTime sampledAt, DateRange filter)
@@ -263,17 +223,13 @@ SnapshotResult readSnapshot(QSqlDatabase database, const Accounts::Session &sess
                               : QStringLiteral("borrowed_at >= ? AND borrowed_at < ?");
     const auto day = sqlite ? QStringLiteral("date(borrowed_at, '+8 hours')")
                             : QStringLiteral("DATE(DATE_ADD(borrowed_at, INTERVAL 8 HOUR))");
-    const auto orderedTime = sqlite ? QStringLiteral("julianday(l.borrowed_at)") : QStringLiteral("l.borrowed_at");
     DatabaseQuery query(database);
     if (const auto error = readInventory(query, database, snapshot); !error.isEmpty())
     {
         return {{}, error};
     }
     if (!readTotals(query, snapshot, range, midnightUtc(snapshot.today.addDays(-29)), end)
-        || !readLoanActivity(query, snapshot, day, range, midnightUtc(filter.first), selectedEnd)
-        || !readInsight(query, snapshot, range, upperBound.addDays(-14).toString(timeFormat),
-                        upperBound.addDays(-7).toString(timeFormat), end)
-        || !readRecent(query, snapshot, orderedTime))
+        || !readLoanActivity(query, snapshot, day, range, midnightUtc(filter.first), selectedEnd))
     {
         return {{}, unavailable};
     }
