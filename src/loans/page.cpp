@@ -6,6 +6,7 @@
 #include "changes.h"
 #include "page.h"
 #include "../reader/record_cover.h"
+#include "../reader/loan_actions.h"
 #include "../services/reader_events.h"
 
 #include <QAbstractItemView>
@@ -15,7 +16,6 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QSqlDatabase>
 #include <QStandardItemModel>
@@ -212,7 +212,12 @@ public:
         {
             renew = new QPushButton(QStringLiteral("续借"));
             renew->setObjectName(QStringLiteral("renewLoan"));
-            giveBack = new QPushButton(QStringLiteral("归还图书"));
+            reviewNote = new QLabel;
+            reviewNote->setTextFormat(Qt::PlainText);
+            reviewNote->setObjectName(QStringLiteral("readerReviewNote"));
+            reviewNote->setWordWrap(true);
+            layout->addWidget(reviewNote);
+            giveBack = new QPushButton(QStringLiteral("申请还书"));
             giveBack->setObjectName(QStringLiteral("returnLoan"));
             giveBack->setProperty("primary", true);
             actions->addWidget(renew);
@@ -245,10 +250,13 @@ public:
         });
         Circulation::onCirculationChanged(database, this, [this]
         {
-            const bool showSuccess = status->property("tone").toString() == QStringLiteral("success");
+            const bool showSuccess = status->property("tone").toString() == QStringLiteral("success")
+                && status->text() != ReaderLoans::resultText(true);
             const auto message = status->text();
+            const auto selectedId = selectedLoanId();
             reload();
-            if (showSuccess && loadError.isEmpty())
+            if (loadError.isEmpty() && (showSuccess || (message == ReaderLoans::resultText(true)
+                && loanActions.reviews.value(selectedId).state == ReaderReturns::State::Pending)))
             {
                 LibraUi::setFeedback(status, message, QStringLiteral("success"));
             }
@@ -272,7 +280,7 @@ public:
                 table->scrollTo(index);
                 table->setFocus();
                 const auto *loan = selectedLoan();
-                if (loan && (loan->returnedAt.isValid() || loan->dueDate != expectedDue))
+                if (loan && expectedDue.isValid() && (loan->returnedAt.isValid() || loan->dueDate != expectedDue))
                 {
                     LibraUi::setFeedback(status, QStringLiteral("该借阅提醒已更新，以下为当前记录。"));
                 }
@@ -309,8 +317,20 @@ private:
         }
         const auto *loan = selectedLoan();
         const bool active = loadError.isEmpty() && loan && !loan->returnedAt.isValid();
-        giveBack->setEnabled(active);
-        renew->setEnabled(active);
+        giveBack->setText(loan ? loanActions.requestLabel(loan->id) : QStringLiteral("申请还书"));
+        giveBack->setEnabled(active && loanActions.canRequest(*loan));
+        renew->setEnabled(active && loanActions.canRenew(*loan));
+        QString message;
+        if (loadError.isEmpty() && loan)
+        {
+            message = ReaderReturns::describe(loanActions.reviews.value(loan->id));
+            if (active && message.isEmpty() && !ReaderReturns::available())
+            {
+                message = ReaderReturns::unavailableMessage();
+            }
+        }
+        reviewNote->setText(message);
+        reviewNote->setVisible(!message.isEmpty());
     }
 
     void render()
@@ -352,8 +372,24 @@ private:
             auto *id = new QStandardItem(QString::number(loan.id));
             id->setData(loan.id, Qt::UserRole);
             auto *state = new QStandardItem(loanState(loan, today));
-            if (loan.returnedAt.isValid())
+            const auto review = loanActions.reviews.value(loan.id);
+            if (review.state == ReaderReturns::State::Pending)
             {
+                state->setText(QStringLiteral("审核中"));
+                state->setForeground(QColor("#365B90"));
+            }
+            else if (review.state == ReaderReturns::State::Rejected)
+            {
+                state->setText(QStringLiteral("已驳回"));
+                state->setToolTip(ReaderReturns::describe(review).toHtmlEscaped());
+                state->setForeground(QColor("#9C3944"));
+            }
+            else if (loan.returnedAt.isValid())
+            {
+                if (review.state == ReaderReturns::State::Approved)
+                {
+                    state->setText(QStringLiteral("已通过"));
+                }
                 state->setForeground(QColor("#23634F"));
             }
             else if (loan.dueDate.isValid() && loan.dueDate < today)
@@ -392,6 +428,7 @@ private:
         {
             discovery->setVisible(loadError.isEmpty() && records.isEmpty());
         }
+        summary->setVisible(loadError.isEmpty());
         exportButton->setEnabled(loadError.isEmpty());
         updateActions();
     }
@@ -400,7 +437,15 @@ private:
     {
         QVector<Circulation::LoanRecord> refreshed;
         loadError = Circulation::listLoans(database, session, refreshed);
-        if (loadError.isEmpty())
+        if (loadError.isEmpty() && session.role == Accounts::Role::Reader && !refreshed.isEmpty())
+        {
+            loadError = loanActions.load(database, session, refreshed);
+        }
+        if (!loadError.isEmpty())
+        {
+            records.clear();
+        }
+        else
         {
             records = std::move(refreshed);
             if (session.role == Accounts::Role::Reader && session.readerId && !records.isEmpty())
@@ -420,33 +465,26 @@ private:
         }
 
         const qint64 loanId = loan->id;
-        const QString action = returning ? QStringLiteral("归还") : QStringLiteral("续借");
-        QMessageBox confirmation(QMessageBox::Question, QStringLiteral("确认%1").arg(action),
-            QStringLiteral("确定%1《%2》吗？").arg(action, loan->title), QMessageBox::Yes | QMessageBox::Cancel, this);
-        confirmation.setTextFormat(Qt::PlainText);
-        confirmation.button(QMessageBox::Yes)->setText(action);
-        confirmation.button(QMessageBox::Cancel)->setText(QStringLiteral("取消"));
-        confirmation.setDefaultButton(QMessageBox::Cancel);
-        if (confirmation.exec() != QMessageBox::Yes)
+        if (!ReaderLoans::confirm(this, loan->title, returning))
         {
             return;
         }
-
-        const QString error = returning ? Circulation::returnLoan(database, session, loanId)
-                                        : Circulation::renewLoan(database, session, loanId);
+        const auto error = ReaderLoans::perform(database, session, loanId, returning);
         reload();
         if (!error.isEmpty())
         {
             LibraUi::setFeedback(status, error, QStringLiteral("error"));
         }
-        else if (loadError.isEmpty())
+        else if (loadError.isEmpty() && (!returning || loanActions.reviews.value(loanId).state == ReaderReturns::State::Pending))
         {
-            LibraUi::setFeedback(status, QStringLiteral("已%1图书。").arg(action), QStringLiteral("success"));
+            LibraUi::setFeedback(status, ReaderLoans::resultText(returning), QStringLiteral("success"));
         }
     }
 
     QSqlDatabase database;
     Accounts::Session session;
+    ReaderLoans::Actions loanActions;
+    QLabel *reviewNote = nullptr;
     QVector<Circulation::LoanRecord> records;
     QHash<qint64, QString> coverPaths;
     QString loadError;

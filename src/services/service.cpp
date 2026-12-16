@@ -1,5 +1,6 @@
 // Module 4: renewal, reservations, collection lifecycle and overdue queries.
 #include "service.h"
+#include "return_review.h"
 #include "../loans/circulation.h"
 #include "../shared/circulation_support.h"
 #include <QStringList>
@@ -205,6 +206,10 @@ QString renewLoan(QSqlDatabase database, const Session &session, qint64 loanId)
     {
         return error;
     }
+    if (const auto error = ReaderReturns::checkOpenLoan(database, session, loanId); !error.isEmpty())
+    {
+        return error;
+    }
     if (const auto error = reconcileStock(database, book); !error.isEmpty())
     {
         return error;
@@ -228,8 +233,8 @@ QString renewLoan(QSqlDatabase database, const Session &session, qint64 loanId)
     {
         return QStringLiteral("已下架、已逾期、已续借或有其他读者预约的图书不能续借。");
     }
-    if (!execute(query, QStringLiteral("UPDATE loans SET due_at = DATE_ADD(due_at, INTERVAL 14 DAY) WHERE id = ?"),
-                 {loanId}) || query.numRowsAffected() != 1
+    if (!execute(query, QStringLiteral("UPDATE loans SET due_at = DATE_ADD(due_at, INTERVAL 14 DAY) WHERE id = ? AND reader_id = ? AND returned_at IS NULL"),
+                 {loanId, reader}) || query.numRowsAffected() != 1
         || !execute(query, QStringLiteral("INSERT INTO loan_renewals (loan_id, renewed_at) VALUES (?, UTC_TIMESTAMP(3))"),
                     {loanId}))
     {

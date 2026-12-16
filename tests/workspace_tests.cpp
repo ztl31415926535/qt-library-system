@@ -9,6 +9,9 @@
 #include "reader/book_detail.h"
 #include "reader/catalog_import.h"
 #include "services/service.h"
+#include "services/return_review.h"
+#include <QScopeGuard>
+#include <QUuid>
 
 #include <QCalendarWidget>
 #include <QCheckBox>
@@ -496,6 +499,11 @@ private slots:
         QCOMPARE(loans->model()->rowCount(), 1);
         QCOMPARE(loanValue(window, 1), relayTitle);
         QCOMPARE(loanValue(window, 8), QStringLiteral("借阅中"));
+        QCOMPARE(loanValue(window, 7), QStringLiteral("1"));
+        QCOMPARE(loanValue(window, 5), qEnvironmentVariable("LIBRA_RENEWED_DUE"));
+        loans->selectRow(0);
+        QVERIFY(!isActionEnabled(window, QStringLiteral("renewLoan")));
+        capture(window, QStringLiteral("R3-restarted"));
         QVERIFY(goToPage(window, QStringLiteral("reservations")));
         QCOMPARE(reservationValue(window, 2), QStringLiteral("已取书"));
         capture(window, QStringLiteral("预约接力-05-重启后已领取"));
@@ -1232,9 +1240,14 @@ private slots:
         auto *loans = window.findChild<QTableView *>("loanTable");
         QVERIFY(loans && loans->isVisible());
         loans->selectRow(0);
-        confirmNextDialog();
-        clickVisible(window, QStringLiteral("returnLoan"));
-        QCOMPARE(availableCopies(db.connection, book.id), book.available);
+        const auto *request = visibleChild<QPushButton>(window, QStringLiteral("returnLoan"));
+        QVERIFY(request);
+        QCOMPARE(request->text(), QStringLiteral("申请还书"));
+        QVERIFY(!request->isEnabled());
+        const auto *note = visibleChild<QLabel>(window, QStringLiteral("readerReviewNote"));
+        QVERIFY(note && note->text().contains(QStringLiteral("尚未接入")));
+        QCOMPARE(availableCopies(db.connection, book.id), book.available - 1);
+        capture(window, QStringLiteral("R3-loans"));
         checkSuccess(library.detail(book.id, books[0]));
         QCOMPARE(books[0].borrowCount, book.borrowCount + 1);
     }
@@ -1299,6 +1312,12 @@ private slots:
         QCOMPARE(loans->selectionModel()->selectedRows().first().data(Qt::UserRole).toLongLong(), upcoming.recordId);
         confirmNextDialog();
         clickVisible(window, QStringLiteral("renewLoan"));
+        QVERIFY(!isActionEnabled(window, QStringLiteral("renewLoan")));
+        checkSuccess(ReaderEvents::queryReminders(db.connection, *reader.session, events));
+        QVERIFY(std::none_of(events.cbegin(), events.cend(), [upcoming](const auto &entry)
+        {
+            return entry.recordId == upcoming.recordId && entry.kind == ReaderEvents::Kind::Due;
+        }));
         QVERIFY(goToPage(window, QStringLiteral("calendar")));
         calendar->setSelectedDate(upcoming.date);
         QVERIFY(!calendarPage->findChild<QPushButton *>(QStringLiteral("readerEventOpen_2_%1").arg(upcoming.recordId)));
@@ -1313,7 +1332,12 @@ private slots:
         QVERIFY(goToPage(window, QStringLiteral("shelf")));
         auto *shelf = window.findChild<QWidget *>("readerBookshelf");
         QVERIFY(shelf && shelf->isVisible());
+        const auto shelfRenew = QStringLiteral("shelfRenew_%1").arg(upcoming.recordId);
+        QTRY_VERIFY(visibleChild<QPushButton>(window, shelfRenew));
+        window.resize(1440, 980);
         capture(window, QStringLiteral("VNext-03-我的书架"));
+        window.resize(1440, 900);
+        QVERIFY(!isActionEnabled(window, shelfRenew));
         clickVisible(window, QStringLiteral("shelfBook_%1").arg(upcoming.bookId));
         QCOMPARE(window.findChild<QWidget *>("bookDetail")->property("bookId").toLongLong(), upcoming.bookId);
         clickVisible(window, QStringLiteral("readerBack"));
@@ -1808,6 +1832,7 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto databasePath = directory.filePath(QStringLiteral("relay.db"));
+        QString renewedDue;
         {
             TestDatabase db(databasePath);
             QVERIFY(db.connection.open());
@@ -1891,10 +1916,16 @@ private slots:
             QCOMPARE(loans->selectionModel()->selectedRows().size(), 1);
             const auto loanId = loans->selectionModel()->selectedRows().front().data(Qt::UserRole).toLongLong();
             QVERIFY(loanId > 0);
-            QTRY_VERIFY(isActionEnabled(window, QStringLiteral("returnLoan")));
-            confirmNextDialog();
-            clickVisible(window, QStringLiteral("returnLoan"));
-            QCOMPARE(loanValue(window, 8), QStringLiteral("已归还"));
+            QVERIFY(!isActionEnabled(window, QStringLiteral("returnLoan")));
+            QVERIFY(!isActionEnabled(window, QStringLiteral("renewLoan")));
+            const auto readerA = Accounts::login(db.connection, samplePassword, samplePassword);
+            QVERIFY(readerA.session);
+            QCOMPARE(ReaderReturns::requestReturn(db.connection, *readerA.session, loanId),
+                     ReaderReturns::unavailableMessage());
+            QCOMPARE(loanValue(window, 8), QStringLiteral("借阅中"));
+            QCOMPARE(availableCopies(db.connection, bookId), 0);
+            checkSuccess(Circulation::returnLoan(db.connection, *readerA.session, loanId));
+            QTRY_COMPARE(loanValue(window, 8), QStringLiteral("已归还"));
             QCOMPARE(availableCopies(db.connection, bookId), 0);
 
             logout(window);
@@ -1935,11 +1966,22 @@ private slots:
             QVERIFY(window.findChild<QTableView *>("loanTable")->model()->index(0, 1).data(Qt::DecorationRole).isValid());
             QCOMPARE(availableCopies(db.connection, bookId), 0);
             capture(window, QStringLiteral("VNext-07-我的借阅"));
+            const auto due = QDate::fromString(loanValue(window, 5), Qt::ISODate);
+            QVERIFY(due.isValid());
+            renewedDue = due.addDays(14).toString(Qt::ISODate);
+            auto *readerLoans = visibleChild<QTableView>(window, QStringLiteral("loanTable"));
+            QVERIFY(readerLoans);
+            readerLoans->selectRow(0);
+            confirmNextDialog();
+            clickVisible(window, QStringLiteral("renewLoan"));
+            QCOMPARE(loanValue(window, 5), renewedDue);
+            QCOMPARE(loanValue(window, 7), QStringLiteral("1"));
         }
 
         QProcess restart;
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert(QStringLiteral("LIBRA_RELAY_DB_PATH"), databasePath);
+        environment.insert(QStringLiteral("LIBRA_RENEWED_DUE"), renewedDue);
         environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QGuiApplication::platformName());
         restart.setProcessEnvironment(environment);
         restart.setProcessChannelMode(QProcess::MergedChannels);

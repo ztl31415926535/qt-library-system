@@ -2,6 +2,11 @@
 
 #include "book_card.h"
 #include "favorites.h"
+#include "loan_actions.h"
+#include "record_cover.h"
+#include "../loans/changes.h"
+#include "../loans/circulation.h"
+#include "../ui_visuals.h"
 
 #include <QFrame>
 #include <QGridLayout>
@@ -53,6 +58,7 @@ public:
         auto *body = new QWidget;
         body->setProperty("readerCanvas", true);
         auto *layout = new QVBoxLayout(body);
+        layout->setSizeConstraint(QLayout::SetMinAndMaxSize);
         layout->setContentsMargins(6, 4, 12, 24);
         layout->setSpacing(12);
 
@@ -62,13 +68,37 @@ public:
         header->addWidget(retry);
         layout->addLayout(header);
 
+        borrowed = new QFrame;
+        borrowed->setProperty("panel", true);
+        auto *loans = new QVBoxLayout(borrowed);
+        loans->setContentsMargins(20, 16, 20, 16);
+        loans->setSpacing(10);
+        loans->addWidget(shelfLabel(QStringLiteral("正在借阅"), "section"));
+        loanRows = new QVBoxLayout;
+        loanRows->setSpacing(12);
+        loans->addLayout(loanRows);
+        loanFeedback = shelfLabel({}, "secondary");
+        loanFeedback->setObjectName(QStringLiteral("shelfLoanFeedback"));
+        loans->addWidget(loanFeedback);
+        loanStatus = shelfLabel({}, "secondary");
+        loanStatus->setObjectName(QStringLiteral("shelfLoanStatus"));
+        loans->addWidget(loanStatus);
+        layout->addWidget(borrowed);
+        Circulation::onCirculationChanged(database, this, [this]
+        {
+            if (isVisible())
+            {
+                refreshLoans();
+            }
+        });
         auto *collection = new QFrame;
         collection->setProperty("readerCollectionSurface", true);
         auto *collectionLayout = new QVBoxLayout(collection);
         collectionLayout->setContentsMargins(20, 18, 20, 20);
         collectionLayout->setSpacing(10);
-        collection->setMinimumHeight(250);
+        collection->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::MinimumExpanding);
         layout->addWidget(collection, 1);
+        collectionLayout->addWidget(shelfLabel(QStringLiteral("我的收藏"), "section"));
         summary = shelfLabel({}, "secondary");
         summary->setObjectName(QStringLiteral("shelfSummary"));
         collectionLayout->addWidget(summary);
@@ -118,6 +148,8 @@ protected:
 private:
     void refresh(const QString &success = {})
     {
+        loanFeedback->hide();
+        refreshLoans();
         QVector<ReaderFavorites::FavoriteBook> results;
         const auto error = ReaderFavorites::queryFavorites(database, session, results);
         for (auto *card : std::as_const(cards))
@@ -143,6 +175,116 @@ private:
             addCard(record.book);
         }
         arrangeCards();
+    }
+
+    void refreshLoans()
+    {
+        while (auto *item = loanRows->takeAt(0))
+        {
+            item->widget()->hide();
+            item->widget()->deleteLater();
+            delete item;
+        }
+        QVector<Circulation::LoanRecord> records;
+        if (session.role != Accounts::Role::Reader || !session.readerId)
+        {
+            borrowed->hide();
+            return;
+        }
+        auto error = Circulation::listLoans(database, session, records);
+        ReaderLoans::Actions actions;
+        if (error.isEmpty() && !records.isEmpty())
+        {
+            error = actions.load(database, session, records);
+        }
+        if (!error.isEmpty())
+        {
+            borrowed->show();
+            loanFeedback->hide();
+            loanStatus->show();
+            LibraUi::setFeedback(loanStatus, error, QStringLiteral("error"));
+            return;
+        }
+        const auto covers = readRecordCoverPaths(database, *session.readerId, RecordSource::Loans);
+        for (const auto &loan : std::as_const(records))
+        {
+            if (loan.returnedAt.isValid())
+            {
+                continue;
+            }
+            auto *row = new QWidget;
+            auto *line = new QHBoxLayout(row);
+            line->setContentsMargins(0, 0, 0, 0);
+            line->setSpacing(14);
+            ReaderCatalog::Book book;
+            book.title = loan.title;
+            book.coverPath = covers.value(loan.id);
+            auto *cover = new BookCover(34);
+            cover->setBook(book);
+            line->addWidget(cover);
+            auto *description = new QVBoxLayout;
+            description->addWidget(shelfLabel(loan.title, "bookTitle"));
+            const auto today = Circulation::businessDate();
+            auto info = loan.dueDate < today ? QStringLiteral("已逾期") :
+                loan.dueDate == today ? QStringLiteral("今天到期") : QStringLiteral("应还");
+            info += QStringLiteral(" ") + loan.dueDate.toString(Qt::ISODate);
+            if (loan.renewCount)
+            {
+                info += QStringLiteral("  ·  已续借");
+            }
+            const auto review = ReaderReturns::describe(actions.reviews.value(loan.id));
+            if (!review.isEmpty())
+            {
+                info += QStringLiteral("  ·  ") + review;
+            }
+            auto *due = shelfLabel(info, "secondary");
+            if (loan.dueDate < today)
+            {
+                due->setStyleSheet(QStringLiteral("color: #9C3944;"));
+            }
+            description->addWidget(due);
+            line->addLayout(description, 1);
+            auto *renew = new Button(QStringLiteral("续借"));
+            auto *request = new Button(actions.requestLabel(loan.id));
+            renew->setObjectName(QStringLiteral("shelfRenew_%1").arg(loan.id));
+            request->setObjectName(QStringLiteral("shelfReturn_%1").arg(loan.id));
+            renew->setEnabled(actions.canRenew(loan));
+            request->setEnabled(actions.canRequest(loan));
+            line->addWidget(renew);
+            line->addWidget(request);
+            loanRows->addWidget(row);
+            row->show();
+            const auto handle = [this, id = loan.id, title = loan.title](bool returning)
+            {
+                if (!ReaderLoans::confirm(this, title, returning))
+                {
+                    return;
+                }
+                const auto error = ReaderLoans::perform(database, session, id, returning);
+                refreshLoans();
+                if (!error.isEmpty())
+                {
+                    loanFeedback->show();
+                    LibraUi::setFeedback(loanFeedback, error, QStringLiteral("error"));
+                }
+                else if (loanStatus->property("tone").toString() != QStringLiteral("error"))
+                {
+                    loanFeedback->show();
+                    LibraUi::setFeedback(loanFeedback, ReaderLoans::resultText(returning), QStringLiteral("success"));
+                }
+            };
+            connect(renew, &QPushButton::clicked, this, [handle]
+            {
+                handle(false);
+            });
+            connect(request, &QPushButton::clicked, this, [handle]
+            {
+                handle(true);
+            });
+        }
+        borrowed->setVisible(loanRows->count() > 0);
+        loanStatus->setVisible(!ReaderReturns::available());
+        LibraUi::setFeedback(loanStatus, ReaderReturns::unavailableMessage());
     }
 
     void arrangeCards()
@@ -172,6 +314,7 @@ private:
         for (int index = 0; index < cards.size(); ++index)
         {
             grid->addWidget(cards.at(index), index / columns, index % columns, Qt::AlignTop);
+            cards.at(index)->show();
         }
     }
 
@@ -180,7 +323,8 @@ private:
         auto *tile = new QWidget(widget());
         auto *layout = new QVBoxLayout(tile);
         layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(4);
+        layout->setSpacing(6);
+        layout->setSizeConstraint(QLayout::SetMinimumSize);
         auto *card = bookCard(book);
         card->setObjectName(QStringLiteral("shelfBook_%1").arg(book.id));
         layout->addWidget(card);
@@ -233,6 +377,10 @@ private:
     QSqlDatabase database;
     Accounts::Session session;
     std::function<void(qint64)> openDetail;
+    QFrame *borrowed;
+    QVBoxLayout *loanRows;
+    QLabel *loanStatus;
+    QLabel *loanFeedback;
     QGridLayout *grid;
     QLabel *summary;
     QLabel *notice;
