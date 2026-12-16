@@ -82,7 +82,11 @@ QString listReservations(QSqlDatabase database, const Session &session, QVector<
     }
     DatabaseQuery query(database);
     if (!execute(query, QStringLiteral(
-            "SELECT r.id, r.book_id, b.title, r.status, r.requested_at, r.expires_at "
+            "SELECT r.id, r.book_id, b.title, r.status, r.requested_at, r.expires_at, "
+            "CASE WHEN r.status = 'waiting' THEN (SELECT COUNT(*) FROM reservations q "
+            "WHERE q.book_id = r.book_id AND q.status = 'waiting' "
+            "AND (q.requested_at < r.requested_at OR (q.requested_at = r.requested_at AND q.id <= r.id))) "
+            "ELSE 0 END AS queue_position "
             "FROM reservations r JOIN books b ON b.id = r.book_id WHERE r.reader_id = ? "
             "ORDER BY FIELD(r.status, 'ready', 'waiting', 'fulfilled', 'cancelled', 'expired'), r.requested_at DESC, r.id DESC"),
             {*session.readerId}))
@@ -91,7 +95,9 @@ QString listReservations(QSqlDatabase database, const Session &session, QVector<
     }
     while (query.next())
     {
-        records.append(readReservation(query));
+        auto record = readReservation(query);
+        record.queuePosition = query.value(6).toLongLong();
+        records.append(std::move(record));
     }
     if (query.lastError().isValid())
     {
@@ -214,7 +220,8 @@ QString renewLoan(QSqlDatabase database, const Session &session, qint64 loanId)
     DatabaseQuery query(database);
     if (!execute(query, QStringLiteral(
             "SELECT l.due_at, n.loan_id IS NOT NULL, EXISTS(SELECT 1 FROM reservations "
-            "WHERE book_id = ? AND reader_id <> ? AND status IN ('waiting', 'ready')) "
+            "WHERE book_id = ? AND reader_id <> ? AND status IN ('waiting', 'ready')), "
+            "EXISTS(SELECT 1 FROM return_requests WHERE loan_id = l.id AND status = 'pending') "
             "FROM loans l LEFT JOIN loan_renewals n ON n.loan_id = l.id "
             "WHERE l.id = ? AND l.reader_id = ? AND l.returned_at IS NULL"), {book.id, reader, loanId, reader}))
     {
@@ -224,12 +231,16 @@ QString renewLoan(QSqlDatabase database, const Session &session, qint64 loanId)
     {
         return query.lastError().isValid() ? databaseError : QStringLiteral("该笔借阅已经结束。");
     }
+    if (query.value(3).toBool())
+    {
+        return QStringLiteral("还书申请待审核，暂不能续借。");
+    }
     if (!book.active || query.value(0).toDate() < businessDate() || query.value(1).toBool() || query.value(2).toBool())
     {
         return QStringLiteral("已下架、已逾期、已续借或有其他读者预约的图书不能续借。");
     }
-    if (!execute(query, QStringLiteral("UPDATE loans SET due_at = DATE_ADD(due_at, INTERVAL 14 DAY) WHERE id = ?"),
-                 {loanId}) || query.numRowsAffected() != 1
+    if (!execute(query, QStringLiteral("UPDATE loans SET due_at = DATE_ADD(due_at, INTERVAL 14 DAY) WHERE id = ? AND reader_id = ? AND returned_at IS NULL"),
+                 {loanId, reader}) || query.numRowsAffected() != 1
         || !execute(query, QStringLiteral("INSERT INTO loan_renewals (loan_id, renewed_at) VALUES (?, UTC_TIMESTAMP(3))"),
                     {loanId}))
     {

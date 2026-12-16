@@ -92,6 +92,20 @@ CREATE TABLE IF NOT EXISTS reservations (
 CREATE INDEX IF NOT EXISTS idx_reservation_queue ON reservations(book_id,status,requested_at,id);
 CREATE TABLE IF NOT EXISTS loan_renewals (loan_id INTEGER PRIMARY KEY REFERENCES loans(id), renewed_at TEXT NOT NULL);
 
+CREATE TABLE IF NOT EXISTS return_requests (
+    id INTEGER PRIMARY KEY,
+    loan_id INTEGER NOT NULL REFERENCES loans(id),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    requested_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    reviewed_by INTEGER REFERENCES users(id),
+    reason TEXT NOT NULL DEFAULT '' CHECK (length(reason) <= 250),
+    CHECK ((status = 'pending' AND reviewed_at IS NULL AND reviewed_by IS NULL)
+        OR (status <> 'pending' AND reviewed_at IS NOT NULL AND reviewed_by IS NOT NULL)),
+    CHECK (status <> 'rejected' OR length(trim(reason)) > 0)
+);
+CREATE INDEX IF NOT EXISTS idx_return_requests_loan ON return_requests (loan_id, id);
+
 CREATE TABLE IF NOT EXISTS reader_book_metadata (
     book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
     isbn TEXT NOT NULL UNIQUE,
