@@ -1,6 +1,7 @@
 #include "readers.h"
 #include "authentication.h"
 
+#include <QRegularExpression>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include "../sqlcompat.h"
@@ -301,7 +302,12 @@ QString registerReader(QSqlDatabase database, const NewReader &registration,
     readerId = 0;
     const QString username = registration.username.trimmed();
     const QString fullName = registration.fullName.trimmed();
-    const QString contact = contactValue(registration.contact);
+    const QString &contact = registration.contact;
+    static const QRegularExpression phonePattern(QStringLiteral("\\A[0-9]{11}\\z"));
+    if (!phonePattern.match(contact).hasMatch())
+    {
+        return QStringLiteral("请输入 11 位手机号码，只能包含数字 0–9。");
+    }
     if (const QString error = validateAccount(username, registration.password, fullName, contact); !error.isEmpty())
     {
         return error;

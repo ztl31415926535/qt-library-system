@@ -119,7 +119,8 @@ public:
         fullName->setMaxLength(120);
         contact = new QLineEdit;
         contact->setObjectName(QStringLiteral("registerContact"));
-        contact->setMaxLength(120);
+        contact->setPlaceholderText(QStringLiteral("请输入 11 位手机号码"));
+        contact->setInputMethodHints(Qt::ImhDigitsOnly);
         form->addRow(QStringLiteral("登录名"), username);
         form->addRow(QStringLiteral("密码"), password);
         form->addRow(QStringLiteral("确认密码"), confirm);
@@ -171,7 +172,7 @@ private:
         request.username = username->text().trimmed();
         request.password = password->text();
         request.fullName = fullName->text().trimmed();
-        request.contact = contact->text().trimmed();
+        request.contact = contact->text();
         qint64 readerId = 0;
         const QString failure = registerReader(request, cardNumber, readerId);
         if (!failure.isEmpty())

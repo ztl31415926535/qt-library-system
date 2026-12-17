@@ -86,6 +86,7 @@ private slots:
             Accounts::NewReader data;
             data.username = QUuid::createUuid().toString(QUuid::WithoutBraces);
             data.password = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            data.contact = QStringLiteral("13800000001");
             data.fullName = QStringLiteral("接口测试读者");
             QString card;
             qint64 id = 0;

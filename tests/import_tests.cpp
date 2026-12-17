@@ -164,13 +164,37 @@ private slots:
 
     }
 
+    void registrationRejectsInvalidPhone()
+    {
+        Accounts::NewReader request;
+        request.username = QStringLiteral("phonecheck");
+        request.password = QStringLiteral("password123");
+        request.fullName = QStringLiteral("手机测试");
+        const QStringList invalid = {QString(), QStringLiteral("1380000000"), QStringLiteral("138000000000"),
+                                     QStringLiteral("1380000000a"), QStringLiteral("138-0000000"),
+                                     QStringLiteral(" 13800000000"), QStringLiteral("13800000000 "),
+                                     QStringLiteral("１３８００００００００"), QStringLiteral("wang@example.com")};
+        QString card;
+        qint64 id = 0;
+        for (const auto &value : invalid)
+        {
+            request.contact = value;
+            const QString error = Accounts::registerReader(database, request, card, id);
+            QVERIFY2(error.contains(QStringLiteral("11 位手机号码")), qPrintable(value));
+            QVERIFY(card.isEmpty());
+            QCOMPARE(id, 0);
+        }
+        request.contact = QStringLiteral("13900000000");
+        QCOMPARE(Accounts::registerReader(database, request, card, id), QString());
+    }
+
     void readerCanRegisterAndLogIn()
     {
         Accounts::NewReader request;
         request.username = QStringLiteral("newreader");
         request.password = QStringLiteral("password123");
         request.fullName = QStringLiteral("王五");
-        request.contact = QStringLiteral("wang@example.com");
+        request.contact = QStringLiteral("13800000000");
 
         QString card;
         qint64 readerId = 0;
@@ -188,6 +212,7 @@ private slots:
         QVERIFY2(error.isEmpty(), qPrintable(error));
         QCOMPARE(profile.cardNumber, card);
         QCOMPARE(profile.fullName, QStringLiteral("王五"));
+        QCOMPARE(profile.contact, request.contact);
 
         QString duplicateCard;
         qint64 duplicateId = 0;
